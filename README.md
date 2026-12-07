@@ -1,16 +1,51 @@
-# Traza backend
+# Traza
 
-The backend reads `DATABASE_URL` from the process environment or `backend/.env`.
-Copy `.env.example` to `.env` and set a PostgreSQL connection URL. Do not commit
-`.env`.
+Traza is a modular application for managing operations in manufacturing
+companies. The repository contains the Python backend, project requirements,
+and product and architecture documentation.
 
-Run the API from this directory with `..\venv\Scripts\python.exe -m uvicorn app.main:app --reload`.
-The `GET /health` endpoint returns HTTP 200 when PostgreSQL answers `SELECT 1`,
-and HTTP 503 when the database is unavailable.
+## Repository layout
 
-Alembic is configured to use the same database URL and `app.db.base.Base` metadata.
-Create and apply migrations from this directory with `alembic revision --autogenerate`
-and `alembic upgrade head`. No application models or migration revisions are
-included yet.
+- `backend/`: FastAPI backend, PostgreSQL configuration, SQLAlchemy session
+  management, Alembic setup, and infrastructure tests.
+- `docs/requirements/`: product requirements.
+- `docs/architecture/`: system context and architecture documentation.
 
-Run the infrastructure tests with `..\venv\Scripts\python.exe -m unittest discover -s tests`.
+## Backend setup
+
+The backend reads `DATABASE_URL` from the process environment or
+`backend/.env`. Copy the example file and set the PostgreSQL connection URL:
+
+```powershell
+Copy-Item backend/.env.example backend/.env
+```
+
+The `.env` file and other local secret files are ignored by Git. Keep real
+credentials out of `.env.example` and committed files.
+
+Run the following commands from the `backend/` directory. The API command uses
+the repository's root `venv`:
+
+```powershell
+..\venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+`GET /health` returns HTTP 200 when PostgreSQL answers `SELECT 1`, and HTTP 503
+when the database is unavailable.
+
+## Migrations and tests
+
+Alembic uses the same database URL as the application and
+`app.db.base.Base` metadata. No application models or migration revisions are
+included yet. After adding models, create and apply migrations from `backend/`:
+
+```powershell
+alembic revision --autogenerate -m "describe schema change"
+alembic upgrade head
+```
+
+Run the backend infrastructure tests from `backend/`:
+
+```powershell
+..\venv\Scripts\python.exe -m unittest discover -s tests -v
+```
