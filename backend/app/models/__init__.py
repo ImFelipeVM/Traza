@@ -1,0 +1,58 @@
+"""SQLAlchemy model registry.
+
+Importing this package registers every approved table on ``Base.metadata``.
+"""
+
+from app.models.audit import AuditLog
+from app.models.compensation import (
+    CompensationAdjustment,
+    CompensationRule,
+    CompensationStatement,
+    CompensationStatementItem,
+    Payment,
+)
+from app.models.identity import (
+    Factory,
+    Membership,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+)
+from app.models.notifications import Notification
+from app.models.production import (
+    Batch,
+    BatchTemplate,
+    BatchVariant,
+    Contribution,
+    Operation,
+    OperationNote,
+    OperationVariant,
+    Operator,
+    Terminal,
+)
+
+__all__ = [
+    "AuditLog",
+    "Batch",
+    "BatchTemplate",
+    "BatchVariant",
+    "CompensationAdjustment",
+    "CompensationRule",
+    "CompensationStatement",
+    "CompensationStatementItem",
+    "Contribution",
+    "Factory",
+    "Membership",
+    "Notification",
+    "Operation",
+    "OperationNote",
+    "OperationVariant",
+    "Operator",
+    "Payment",
+    "Permission",
+    "Role",
+    "RolePermission",
+    "Terminal",
+    "User",
+]

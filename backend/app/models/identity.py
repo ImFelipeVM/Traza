@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    and_,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
+from sqlalchemy.types import Uuid
+
+from app.db.base import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("email", name="uq_users_email"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    email: Mapped[str] = mapped_column(String, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    memberships: Mapped[list[Membership]] = relationship(back_populates="user")
+    notes: Mapped[list[OperationNote]] = relationship(back_populates="user")
+    audit_logs: Mapped[list[AuditLog]] = relationship(back_populates="actor_user")
+    created_batches: Mapped[list[Batch]] = relationship(
+        back_populates="creator", foreign_keys="Batch.created_by"
+    )
+    generated_statements: Mapped[list[CompensationStatement]] = relationship(
+        back_populates="generated_by_user",
+        foreign_keys="CompensationStatement.generated_by_user_id",
+    )
+    recorded_adjustments: Mapped[list[CompensationAdjustment]] = relationship(
+        back_populates="recorded_by_user"
+    )
+    recorded_payments: Mapped[list[Payment]] = relationship(back_populates="recorded_by_user")
+    notifications: Mapped[list[Notification]] = relationship(
+        back_populates="recipient_user", foreign_keys="Notification.recipient_user_id"
+    )
+
+
+class Factory(Base):
+    __tablename__ = "factories"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    memberships: Mapped[list[Membership]] = relationship(
+        back_populates="factory", foreign_keys="Membership.factory_id"
+    )
+    roles: Mapped[list[Role]] = relationship(back_populates="factory")
+    operators: Mapped[list[Operator]] = relationship(back_populates="factory")
+    terminals: Mapped[list[Terminal]] = relationship(back_populates="factory")
+    batch_templates: Mapped[list[BatchTemplate]] = relationship(back_populates="factory")
+    batches: Mapped[list[Batch]] = relationship(back_populates="factory")
+    batch_variants: Mapped[list[BatchVariant]] = relationship(back_populates="factory")
+    operations: Mapped[list[Operation]] = relationship(back_populates="factory")
+    operation_variants: Mapped[list[OperationVariant]] = relationship(back_populates="factory")
+    contributions: Mapped[list[Contribution]] = relationship(back_populates="factory")
+    notes: Mapped[list[OperationNote]] = relationship(back_populates="factory")
+    audit_logs: Mapped[list[AuditLog]] = relationship(back_populates="factory")
+    compensation_rules: Mapped[list[CompensationRule]] = relationship(back_populates="factory")
+    compensation_statements: Mapped[list[CompensationStatement]] = relationship(
+        back_populates="factory"
+    )
+    statement_items: Mapped[list[CompensationStatementItem]] = relationship(
+        back_populates="factory"
+    )
+    compensation_adjustments: Mapped[list[CompensationAdjustment]] = relationship(
+        back_populates="factory"
+    )
+    notifications: Mapped[list[Notification]] = relationship(back_populates="factory")
+
+
+class Role(Base):
+    __tablename__ = "roles"
+    __table_args__ = (
+        UniqueConstraint("id", "factory_id", name="uq_roles_id_factory"),
+        ForeignKeyConstraint(
+            ["factory_id"], ["factories.id"], name="fk_roles_factory", ondelete="RESTRICT"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    factory: Mapped[Factory] = relationship(back_populates="roles")
+    memberships: Mapped[list[Membership]] = relationship(
+        back_populates="role",
+        primaryjoin=lambda: and_(
+            Role.id == foreign(Membership.role_id), Role.factory_id == Membership.factory_id
+        ),
+        foreign_keys="Membership.role_id",
+    )
+    role_permissions: Mapped[list[RolePermission]] = relationship(back_populates="role")
+
+
+class Permission(Base):
+    __tablename__ = "permissions"
+    __table_args__ = (UniqueConstraint("code", name="uq_permissions_code"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    code: Mapped[str] = mapped_column(String, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+
+    role_permissions: Mapped[list[RolePermission]] = relationship(back_populates="permission")
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+    __table_args__ = (
+        UniqueConstraint("user_id", "factory_id", name="uq_memberships_user_factory"),
+        UniqueConstraint("id", "factory_id", name="uq_memberships_id_factory"),
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_memberships_user", ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["factory_id"], ["factories.id"], name="fk_memberships_factory", ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["role_id", "factory_id"],
+            ["roles.id", "roles.factory_id"],
+            name="fk_memberships_role_factory",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    role_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default="now()"
+    )
+
+    user: Mapped[User] = relationship(back_populates="memberships", foreign_keys=[user_id])
+    factory: Mapped[Factory] = relationship(back_populates="memberships", foreign_keys=[factory_id])
+    role: Mapped[Role] = relationship(
+        back_populates="memberships",
+        primaryjoin=lambda: and_(
+            Role.id == foreign(Membership.role_id), Role.factory_id == Membership.factory_id
+        ),
+        foreign_keys=[role_id],
+    )
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+    __table_args__ = (
+        UniqueConstraint("role_id", "permission_id", name="uq_role_permissions_pair"),
+        ForeignKeyConstraint(
+            ["role_id"], ["roles.id"], name="fk_role_permissions_role", ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["permission_id"],
+            ["permissions.id"],
+            name="fk_role_permissions_permission",
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    role_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    permission_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+
+    role: Mapped[Role] = relationship(back_populates="role_permissions")
+    permission: Mapped[Permission] = relationship(back_populates="role_permissions")
+
+
+if TYPE_CHECKING:
+    from app.models.audit import AuditLog
+    from app.models.compensation import (
+        CompensationAdjustment,
+        CompensationRule,
+        CompensationStatement,
+        Payment,
+    )
+    from app.models.notifications import Notification
+    from app.models.production import (
+        Batch,
+        BatchTemplate,
+        BatchVariant,
+        Contribution,
+        Operation,
+        OperationNote,
+        OperationVariant,
+        Operator,
+        Terminal,
+    )

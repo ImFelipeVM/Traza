@@ -1,0 +1,390 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3720" height="3760" viewBox="0 0 3720 3760">
+<defs><style>text{font-family:Arial,Helvetica,sans-serif;fill:#172033}.title{font-size:42px;font-weight:700}.subtitle{font-size:20px;fill:#526078}.section{font-size:25px;font-weight:700}.entity{font-size:22px;font-weight:700;fill:#fff}.field{font-size:17px}.small{font-size:15px}.tiny{font-size:13px}.panel{fill:#fff;stroke:#aab4c5;stroke-width:2}</style></defs>
+<rect width="100%" height="100%" fill="#f5f7fb"/>
+<text x="50" y="60" class="title">Traza ERD - Approved Logical Data Model</text>
+<text x="50" y="96" class="subtitle">Documentation source of truth. PostgreSQL design only; no ORM models or migrations are implemented.</text>
+<text x="50" y="123" class="small">Tags: PK primary key | FK foreign key | UQ unique | NOT NULL required | NULL optional | tenant keys support composite constraints</text>
+<rect x="50" y="140" width="877" height="237" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="50" y="140" width="877" height="52" fill="#2563eb"/>
+<text x="68" y="174" class="entity">User</text><rect x="64" y="192" width="849" height="25" fill="#dbeafe"/>
+<text x="72" y="210" class="tiny" font-weight="700">KEY</text><text x="215" y="210" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="210" class="tiny" font-weight="700">TYPE</text><text x="670" y="210" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="219" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="237" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="215" y="237" class="field">id</text><text x="475" y="237" class="small">UUID</text><text x="670" y="237" class="tiny">NOT NULL</text>
+<text x="72" y="264" class="tiny" fill="#2563eb" font-weight="700">UQ</text><text x="215" y="264" class="field">email</text><text x="475" y="264" class="small">VARCHAR(255)</text><text x="670" y="264" class="tiny">NOT NULL</text>
+<rect x="64" y="273" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="291" class="tiny" fill="#2563eb" font-weight="700"></text><text x="215" y="291" class="field">password_hash</text><text x="475" y="291" class="small">VARCHAR(255)</text><text x="670" y="291" class="tiny">NOT NULL</text>
+<text x="72" y="318" class="tiny" fill="#2563eb" font-weight="700"></text><text x="215" y="318" class="field">status</text><text x="475" y="318" class="small">VARCHAR(40)</text><text x="670" y="318" class="tiny">NOT NULL</text>
+<rect x="64" y="327" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="345" class="tiny" fill="#2563eb" font-weight="700"></text><text x="215" y="345" class="field">created_at</text><text x="475" y="345" class="small">TIMESTAMPTZ</text><text x="670" y="345" class="tiny">NOT NULL</text>
+<rect x="957" y="140" width="877" height="210" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="957" y="140" width="877" height="52" fill="#2563eb"/>
+<text x="975" y="174" class="entity">Factory</text><rect x="971" y="192" width="849" height="25" fill="#dbeafe"/>
+<text x="979" y="210" class="tiny" font-weight="700">KEY</text><text x="1122" y="210" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="210" class="tiny" font-weight="700">TYPE</text><text x="1577" y="210" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="219" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="237" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="1122" y="237" class="field">id</text><text x="1382" y="237" class="small">UUID</text><text x="1577" y="237" class="tiny">NOT NULL</text>
+<text x="979" y="264" class="tiny" fill="#2563eb" font-weight="700"></text><text x="1122" y="264" class="field">name</text><text x="1382" y="264" class="small">VARCHAR(255)</text><text x="1577" y="264" class="tiny">NOT NULL</text>
+<rect x="971" y="273" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="291" class="tiny" fill="#2563eb" font-weight="700"></text><text x="1122" y="291" class="field">status</text><text x="1382" y="291" class="small">VARCHAR(40)</text><text x="1577" y="291" class="tiny">NOT NULL</text>
+<text x="979" y="318" class="tiny" fill="#2563eb" font-weight="700"></text><text x="1122" y="318" class="field">created_at</text><text x="1382" y="318" class="small">TIMESTAMPTZ</text><text x="1577" y="318" class="tiny">NOT NULL</text>
+<rect x="1864" y="140" width="877" height="264" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="1864" y="140" width="877" height="52" fill="#2563eb"/>
+<text x="1882" y="174" class="entity">Membership</text><rect x="1878" y="192" width="849" height="25" fill="#dbeafe"/>
+<text x="1886" y="210" class="tiny" font-weight="700">KEY</text><text x="2029" y="210" class="tiny" font-weight="700">ATTRIBUTE</text><text x="2289" y="210" class="tiny" font-weight="700">TYPE</text><text x="2484" y="210" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="1878" y="219" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="237" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="2029" y="237" class="field">id</text><text x="2289" y="237" class="small">UUID</text><text x="2484" y="237" class="tiny">NOT NULL</text>
+<text x="1886" y="264" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="2029" y="264" class="field">user_id</text><text x="2289" y="264" class="small">UUID</text><text x="2484" y="264" class="tiny">NOT NULL</text>
+<rect x="1878" y="273" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="291" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="2029" y="291" class="field">factory_id</text><text x="2289" y="291" class="small">UUID</text><text x="2484" y="291" class="tiny">NOT NULL</text>
+<text x="1886" y="318" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="2029" y="318" class="field">role_id</text><text x="2289" y="318" class="small">UUID</text><text x="2484" y="318" class="tiny">NOT NULL</text>
+<rect x="1878" y="327" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="345" class="tiny" fill="#2563eb" font-weight="700"></text><text x="2029" y="345" class="field">status</text><text x="2289" y="345" class="small">VARCHAR(40)</text><text x="2484" y="345" class="tiny">NOT NULL</text>
+<text x="1886" y="372" class="tiny" fill="#2563eb" font-weight="700"></text><text x="2029" y="372" class="field">created_at</text><text x="2289" y="372" class="small">TIMESTAMPTZ</text><text x="2484" y="372" class="tiny">NOT NULL</text>
+<rect x="2771" y="140" width="877" height="210" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="2771" y="140" width="877" height="52" fill="#2563eb"/>
+<text x="2789" y="174" class="entity">Role</text><rect x="2785" y="192" width="849" height="25" fill="#dbeafe"/>
+<text x="2793" y="210" class="tiny" font-weight="700">KEY</text><text x="2936" y="210" class="tiny" font-weight="700">ATTRIBUTE</text><text x="3196" y="210" class="tiny" font-weight="700">TYPE</text><text x="3391" y="210" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="2785" y="219" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="237" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="2936" y="237" class="field">id</text><text x="3196" y="237" class="small">UUID</text><text x="3391" y="237" class="tiny">NOT NULL</text>
+<text x="2793" y="264" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="2936" y="264" class="field">factory_id</text><text x="3196" y="264" class="small">UUID</text><text x="3391" y="264" class="tiny">NOT NULL</text>
+<rect x="2785" y="273" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="291" class="tiny" fill="#2563eb" font-weight="700"></text><text x="2936" y="291" class="field">name</text><text x="3196" y="291" class="small">VARCHAR(120)</text><text x="3391" y="291" class="tiny">NOT NULL</text>
+<text x="2793" y="318" class="tiny" fill="#2563eb" font-weight="700"></text><text x="2936" y="318" class="field">description</text><text x="3196" y="318" class="small">TEXT</text><text x="3391" y="318" class="tiny">NULL</text>
+<rect x="50" y="430" width="877" height="183" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="50" y="430" width="877" height="52" fill="#2563eb"/>
+<text x="68" y="464" class="entity">Permission</text><rect x="64" y="482" width="849" height="25" fill="#dbeafe"/>
+<text x="72" y="500" class="tiny" font-weight="700">KEY</text><text x="215" y="500" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="500" class="tiny" font-weight="700">TYPE</text><text x="670" y="500" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="509" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="527" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="215" y="527" class="field">id</text><text x="475" y="527" class="small">UUID</text><text x="670" y="527" class="tiny">NOT NULL</text>
+<text x="72" y="554" class="tiny" fill="#2563eb" font-weight="700">UQ</text><text x="215" y="554" class="field">code</text><text x="475" y="554" class="small">VARCHAR(120)</text><text x="670" y="554" class="tiny">NOT NULL</text>
+<rect x="64" y="563" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="581" class="tiny" fill="#2563eb" font-weight="700"></text><text x="215" y="581" class="field">description</text><text x="475" y="581" class="small">TEXT</text><text x="670" y="581" class="tiny">NOT NULL</text>
+<rect x="957" y="430" width="877" height="183" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+<rect x="957" y="430" width="877" height="52" fill="#2563eb"/>
+<text x="975" y="464" class="entity">RolePermission</text><rect x="971" y="482" width="849" height="25" fill="#dbeafe"/>
+<text x="979" y="500" class="tiny" font-weight="700">KEY</text><text x="1122" y="500" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="500" class="tiny" font-weight="700">TYPE</text><text x="1577" y="500" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="509" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="527" class="tiny" fill="#2563eb" font-weight="700">PK</text><text x="1122" y="527" class="field">id</text><text x="1382" y="527" class="small">UUID</text><text x="1577" y="527" class="tiny">NOT NULL</text>
+<text x="979" y="554" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="1122" y="554" class="field">role_id</text><text x="1382" y="554" class="small">UUID</text><text x="1577" y="554" class="tiny">NOT NULL</text>
+<rect x="971" y="563" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="581" class="tiny" fill="#2563eb" font-weight="700">FK</text><text x="1122" y="581" class="field">permission_id</text><text x="1382" y="581" class="small">UUID</text><text x="1577" y="581" class="tiny">NOT NULL</text>
+<rect x="1864" y="430" width="877" height="291" rx="10" fill="#fff" stroke="#059669" stroke-width="2"/>
+<rect x="1864" y="430" width="877" height="52" fill="#059669"/>
+<text x="1882" y="464" class="entity">Operator</text><rect x="1878" y="482" width="849" height="25" fill="#d1fae5"/>
+<text x="1886" y="500" class="tiny" font-weight="700">KEY</text><text x="2029" y="500" class="tiny" font-weight="700">ATTRIBUTE</text><text x="2289" y="500" class="tiny" font-weight="700">TYPE</text><text x="2484" y="500" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="1878" y="509" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="527" class="tiny" fill="#059669" font-weight="700">PK</text><text x="2029" y="527" class="field">id</text><text x="2289" y="527" class="small">UUID</text><text x="2484" y="527" class="tiny">NOT NULL</text>
+<text x="1886" y="554" class="tiny" fill="#059669" font-weight="700">FK</text><text x="2029" y="554" class="field">factory_id</text><text x="2289" y="554" class="small">UUID</text><text x="2484" y="554" class="tiny">NOT NULL</text>
+<rect x="1878" y="563" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="581" class="tiny" fill="#059669" font-weight="700"></text><text x="2029" y="581" class="field">operator_code</text><text x="2289" y="581" class="small">VARCHAR(80)</text><text x="2484" y="581" class="tiny">NOT NULL</text>
+<text x="1886" y="608" class="tiny" fill="#059669" font-weight="700"></text><text x="2029" y="608" class="field">name</text><text x="2289" y="608" class="small">VARCHAR(255)</text><text x="2484" y="608" class="tiny">NOT NULL</text>
+<rect x="1878" y="617" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="635" class="tiny" fill="#059669" font-weight="700"></text><text x="2029" y="635" class="field">pin_hash</text><text x="2289" y="635" class="small">VARCHAR(255)</text><text x="2484" y="635" class="tiny">NOT NULL; Argon2id</text>
+<text x="1886" y="662" class="tiny" fill="#059669" font-weight="700"></text><text x="2029" y="662" class="field">status</text><text x="2289" y="662" class="small">VARCHAR(40)</text><text x="2484" y="662" class="tiny">NOT NULL</text>
+<rect x="1878" y="671" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="689" class="tiny" fill="#059669" font-weight="700"></text><text x="2029" y="689" class="field">created_at</text><text x="2289" y="689" class="small">TIMESTAMPTZ</text><text x="2484" y="689" class="tiny">NOT NULL</text>
+<rect x="2771" y="430" width="877" height="291" rx="10" fill="#fff" stroke="#059669" stroke-width="2"/>
+<rect x="2771" y="430" width="877" height="52" fill="#059669"/>
+<text x="2789" y="464" class="entity">Terminal</text><rect x="2785" y="482" width="849" height="25" fill="#d1fae5"/>
+<text x="2793" y="500" class="tiny" font-weight="700">KEY</text><text x="2936" y="500" class="tiny" font-weight="700">ATTRIBUTE</text><text x="3196" y="500" class="tiny" font-weight="700">TYPE</text><text x="3391" y="500" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="2785" y="509" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="527" class="tiny" fill="#059669" font-weight="700">PK</text><text x="2936" y="527" class="field">id</text><text x="3196" y="527" class="small">UUID</text><text x="3391" y="527" class="tiny">NOT NULL</text>
+<text x="2793" y="554" class="tiny" fill="#059669" font-weight="700">FK</text><text x="2936" y="554" class="field">factory_id</text><text x="3196" y="554" class="small">UUID</text><text x="3391" y="554" class="tiny">NOT NULL</text>
+<rect x="2785" y="563" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="581" class="tiny" fill="#059669" font-weight="700"></text><text x="2936" y="581" class="field">name</text><text x="3196" y="581" class="small">VARCHAR(255)</text><text x="3391" y="581" class="tiny">NOT NULL</text>
+<text x="2793" y="608" class="tiny" fill="#059669" font-weight="700"></text><text x="2936" y="608" class="field">status</text><text x="3196" y="608" class="small">VARCHAR(40)</text><text x="3391" y="608" class="tiny">NOT NULL</text>
+<rect x="2785" y="617" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="635" class="tiny" fill="#059669" font-weight="700"></text><text x="2936" y="635" class="field">credential_hash</text><text x="3196" y="635" class="small">VARCHAR(255)</text><text x="3391" y="635" class="tiny">NOT NULL</text>
+<text x="2793" y="662" class="tiny" fill="#059669" font-weight="700"></text><text x="2936" y="662" class="field">created_at</text><text x="3196" y="662" class="small">TIMESTAMPTZ</text><text x="3391" y="662" class="tiny">NOT NULL</text>
+<rect x="2785" y="671" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="689" class="tiny" fill="#059669" font-weight="700"></text><text x="2936" y="689" class="field">revoked_at</text><text x="3196" y="689" class="small">TIMESTAMPTZ</text><text x="3391" y="689" class="tiny">NULL</text>
+<rect x="50" y="760" width="877" height="264" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="50" y="760" width="877" height="52" fill="#d97706"/>
+<text x="68" y="794" class="entity">BatchTemplate</text><rect x="64" y="812" width="849" height="25" fill="#fef3c7"/>
+<text x="72" y="830" class="tiny" font-weight="700">KEY</text><text x="215" y="830" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="830" class="tiny" font-weight="700">TYPE</text><text x="670" y="830" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="839" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="857" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="215" y="857" class="field">id</text><text x="475" y="857" class="small">UUID</text><text x="670" y="857" class="tiny">NOT NULL</text>
+<text x="72" y="884" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="215" y="884" class="field">factory_id</text><text x="475" y="884" class="small">UUID</text><text x="670" y="884" class="tiny">NOT NULL</text>
+<rect x="64" y="893" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="911" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="911" class="field">name</text><text x="475" y="911" class="small">VARCHAR(255)</text><text x="670" y="911" class="tiny">NOT NULL</text>
+<text x="72" y="938" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="938" class="field">reference_code</text><text x="475" y="938" class="small">VARCHAR(100)</text><text x="670" y="938" class="tiny">NOT NULL</text>
+<rect x="64" y="947" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="965" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="965" class="field">default_configuration</text><text x="475" y="965" class="small">JSONB</text><text x="670" y="965" class="tiny">NOT NULL</text>
+<text x="72" y="992" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="992" class="field">created_at</text><text x="475" y="992" class="small">TIMESTAMPTZ</text><text x="670" y="992" class="tiny">NOT NULL</text>
+<rect x="957" y="760" width="877" height="399" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="957" y="760" width="877" height="52" fill="#d97706"/>
+<text x="975" y="794" class="entity">Batch</text><rect x="971" y="812" width="849" height="25" fill="#fef3c7"/>
+<text x="979" y="830" class="tiny" font-weight="700">KEY</text><text x="1122" y="830" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="830" class="tiny" font-weight="700">TYPE</text><text x="1577" y="830" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="839" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="857" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="1122" y="857" class="field">id</text><text x="1382" y="857" class="small">UUID</text><text x="1577" y="857" class="tiny">NOT NULL</text>
+<text x="979" y="884" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="884" class="field">factory_id</text><text x="1382" y="884" class="small">UUID</text><text x="1577" y="884" class="tiny">NOT NULL</text>
+<rect x="971" y="893" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="911" class="tiny" fill="#d97706" font-weight="700">UQ; GENERATED</text><text x="1122" y="911" class="field">batch_code</text><text x="1382" y="911" class="small">VARCHAR(80)</text><text x="1577" y="911" class="tiny">NOT NULL</text>
+<text x="979" y="938" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="938" class="field">template_id</text><text x="1382" y="938" class="small">UUID</text><text x="1577" y="938" class="tiny">NULL</text>
+<rect x="971" y="947" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="965" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="965" class="field">reference_code</text><text x="1382" y="965" class="small">VARCHAR(100)</text><text x="1577" y="965" class="tiny">NOT NULL; user input</text>
+<text x="979" y="992" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="992" class="field">product_name</text><text x="1382" y="992" class="small">VARCHAR(255)</text><text x="1577" y="992" class="tiny">NOT NULL</text>
+<rect x="971" y="1001" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1019" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1019" class="field">customer_name</text><text x="1382" y="1019" class="small">VARCHAR(255)</text><text x="1577" y="1019" class="tiny">NOT NULL</text>
+<text x="979" y="1046" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1046" class="field">total_quantity</text><text x="1382" y="1046" class="small">INTEGER</text><text x="1577" y="1046" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<rect x="971" y="1055" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1073" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1073" class="field">status</text><text x="1382" y="1073" class="small">VARCHAR(40)</text><text x="1577" y="1073" class="tiny">NOT NULL</text>
+<text x="979" y="1100" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="1100" class="field">created_by</text><text x="1382" y="1100" class="small">UUID</text><text x="1577" y="1100" class="tiny">NOT NULL</text>
+<rect x="971" y="1109" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1127" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1127" class="field">created_at</text><text x="1382" y="1127" class="small">TIMESTAMPTZ</text><text x="1577" y="1127" class="tiny">NOT NULL; generated</text>
+<rect x="1864" y="760" width="877" height="264" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="1864" y="760" width="877" height="52" fill="#d97706"/>
+<text x="1882" y="794" class="entity">BatchVariant</text><rect x="1878" y="812" width="849" height="25" fill="#fef3c7"/>
+<text x="1886" y="830" class="tiny" font-weight="700">KEY</text><text x="2029" y="830" class="tiny" font-weight="700">ATTRIBUTE</text><text x="2289" y="830" class="tiny" font-weight="700">TYPE</text><text x="2484" y="830" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="1878" y="839" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="857" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="2029" y="857" class="field">id</text><text x="2289" y="857" class="small">UUID</text><text x="2484" y="857" class="tiny">NOT NULL</text>
+<text x="1886" y="884" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="2029" y="884" class="field">factory_id</text><text x="2289" y="884" class="small">UUID</text><text x="2484" y="884" class="tiny">NOT NULL</text>
+<rect x="1878" y="893" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="911" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="2029" y="911" class="field">batch_id</text><text x="2289" y="911" class="small">UUID</text><text x="2484" y="911" class="tiny">NOT NULL</text>
+<text x="1886" y="938" class="tiny" fill="#d97706" font-weight="700"></text><text x="2029" y="938" class="field">name</text><text x="2289" y="938" class="small">VARCHAR(255)</text><text x="2484" y="938" class="tiny">NOT NULL</text>
+<rect x="1878" y="947" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="965" class="tiny" fill="#d97706" font-weight="700"></text><text x="2029" y="965" class="field">attributes</text><text x="2289" y="965" class="small">JSONB</text><text x="2484" y="965" class="tiny">NOT NULL</text>
+<text x="1886" y="992" class="tiny" fill="#d97706" font-weight="700"></text><text x="2029" y="992" class="field">quantity</text><text x="2289" y="992" class="small">INTEGER</text><text x="2484" y="992" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<rect x="2771" y="760" width="877" height="291" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="2771" y="760" width="877" height="52" fill="#d97706"/>
+<text x="2789" y="794" class="entity">Operation</text><rect x="2785" y="812" width="849" height="25" fill="#fef3c7"/>
+<text x="2793" y="830" class="tiny" font-weight="700">KEY</text><text x="2936" y="830" class="tiny" font-weight="700">ATTRIBUTE</text><text x="3196" y="830" class="tiny" font-weight="700">TYPE</text><text x="3391" y="830" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="2785" y="839" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="857" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="2936" y="857" class="field">id</text><text x="3196" y="857" class="small">UUID</text><text x="3391" y="857" class="tiny">NOT NULL</text>
+<text x="2793" y="884" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="2936" y="884" class="field">factory_id</text><text x="3196" y="884" class="small">UUID</text><text x="3391" y="884" class="tiny">NOT NULL</text>
+<rect x="2785" y="893" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="911" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="2936" y="911" class="field">batch_id</text><text x="3196" y="911" class="small">UUID</text><text x="3391" y="911" class="tiny">NOT NULL</text>
+<text x="2793" y="938" class="tiny" fill="#d97706" font-weight="700"></text><text x="2936" y="938" class="field">name</text><text x="3196" y="938" class="small">VARCHAR(255)</text><text x="3391" y="938" class="tiny">NOT NULL</text>
+<rect x="2785" y="947" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="965" class="tiny" fill="#d97706" font-weight="700"></text><text x="2936" y="965" class="field">description</text><text x="3196" y="965" class="small">TEXT</text><text x="3391" y="965" class="tiny">NULL</text>
+<text x="2793" y="992" class="tiny" fill="#d97706" font-weight="700"></text><text x="2936" y="992" class="field">status</text><text x="3196" y="992" class="small">VARCHAR(40)</text><text x="3391" y="992" class="tiny">NOT NULL</text>
+<rect x="2785" y="1001" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1019" class="tiny" fill="#d97706" font-weight="700"></text><text x="2936" y="1019" class="field">created_at</text><text x="3196" y="1019" class="small">TIMESTAMPTZ</text><text x="3391" y="1019" class="tiny">NOT NULL</text>
+<rect x="50" y="1190" width="877" height="291" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="50" y="1190" width="877" height="52" fill="#d97706"/>
+<text x="68" y="1224" class="entity">OperationVariant</text><rect x="64" y="1242" width="849" height="25" fill="#fef3c7"/>
+<text x="72" y="1260" class="tiny" font-weight="700">KEY</text><text x="215" y="1260" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="1260" class="tiny" font-weight="700">TYPE</text><text x="670" y="1260" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="1269" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1287" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="215" y="1287" class="field">id</text><text x="475" y="1287" class="small">UUID</text><text x="670" y="1287" class="tiny">NOT NULL</text>
+<text x="72" y="1314" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="215" y="1314" class="field">factory_id</text><text x="475" y="1314" class="small">UUID</text><text x="670" y="1314" class="tiny">NOT NULL</text>
+<rect x="64" y="1323" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1341" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="215" y="1341" class="field">batch_id</text><text x="475" y="1341" class="small">UUID</text><text x="670" y="1341" class="tiny">NOT NULL</text>
+<text x="72" y="1368" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="215" y="1368" class="field">operation_id</text><text x="475" y="1368" class="small">UUID</text><text x="670" y="1368" class="tiny">NOT NULL</text>
+<rect x="64" y="1377" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1395" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="215" y="1395" class="field">batch_variant_id</text><text x="475" y="1395" class="small">UUID</text><text x="670" y="1395" class="tiny">NOT NULL</text>
+<text x="72" y="1422" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="1422" class="field">target_quantity</text><text x="475" y="1422" class="small">INTEGER</text><text x="670" y="1422" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<rect x="64" y="1431" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1449" class="tiny" fill="#d97706" font-weight="700"></text><text x="215" y="1449" class="field">created_at</text><text x="475" y="1449" class="small">TIMESTAMPTZ</text><text x="670" y="1449" class="tiny">NOT NULL</text>
+<rect x="957" y="1190" width="877" height="318" rx="10" fill="#fff" stroke="#d97706" stroke-width="2"/>
+<rect x="957" y="1190" width="877" height="52" fill="#d97706"/>
+<text x="975" y="1224" class="entity">Contribution</text><rect x="971" y="1242" width="849" height="25" fill="#fef3c7"/>
+<text x="979" y="1260" class="tiny" font-weight="700">KEY</text><text x="1122" y="1260" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="1260" class="tiny" font-weight="700">TYPE</text><text x="1577" y="1260" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="1269" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1287" class="tiny" fill="#d97706" font-weight="700">PK</text><text x="1122" y="1287" class="field">id</text><text x="1382" y="1287" class="small">UUID</text><text x="1577" y="1287" class="tiny">NOT NULL</text>
+<text x="979" y="1314" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="1314" class="field">factory_id</text><text x="1382" y="1314" class="small">UUID</text><text x="1577" y="1314" class="tiny">NOT NULL</text>
+<rect x="971" y="1323" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1341" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="1341" class="field">operation_variant_id</text><text x="1382" y="1341" class="small">UUID</text><text x="1577" y="1341" class="tiny">NOT NULL</text>
+<text x="979" y="1368" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="1368" class="field">operator_id</text><text x="1382" y="1368" class="small">UUID</text><text x="1577" y="1368" class="tiny">NOT NULL</text>
+<rect x="971" y="1377" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1395" class="tiny" fill="#d97706" font-weight="700">FK</text><text x="1122" y="1395" class="field">terminal_id</text><text x="1382" y="1395" class="small">UUID</text><text x="1577" y="1395" class="tiny">NOT NULL</text>
+<text x="979" y="1422" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1422" class="field">quantity</text><text x="1382" y="1422" class="small">INTEGER</text><text x="1577" y="1422" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<rect x="971" y="1431" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1449" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1449" class="field">status</text><text x="1382" y="1449" class="small">VARCHAR(40)</text><text x="1577" y="1449" class="tiny">NOT NULL; ACTIVE/WITHDRAWN</text>
+<text x="979" y="1476" class="tiny" fill="#d97706" font-weight="700"></text><text x="1122" y="1476" class="field">registered_at</text><text x="1382" y="1476" class="small">TIMESTAMPTZ</text><text x="1577" y="1476" class="tiny">NOT NULL</text>
+<rect x="1864" y="1190" width="877" height="264" rx="10" fill="#fff" stroke="#7c3aed" stroke-width="2"/>
+<rect x="1864" y="1190" width="877" height="52" fill="#7c3aed"/>
+<text x="1882" y="1224" class="entity">OperationNote</text><rect x="1878" y="1242" width="849" height="25" fill="#f3e8ff"/>
+<text x="1886" y="1260" class="tiny" font-weight="700">KEY</text><text x="2029" y="1260" class="tiny" font-weight="700">ATTRIBUTE</text><text x="2289" y="1260" class="tiny" font-weight="700">TYPE</text><text x="2484" y="1260" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="1878" y="1269" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1287" class="tiny" fill="#7c3aed" font-weight="700">PK</text><text x="2029" y="1287" class="field">id</text><text x="2289" y="1287" class="small">UUID</text><text x="2484" y="1287" class="tiny">NOT NULL</text>
+<text x="1886" y="1314" class="tiny" fill="#7c3aed" font-weight="700">FK</text><text x="2029" y="1314" class="field">factory_id</text><text x="2289" y="1314" class="small">UUID</text><text x="2484" y="1314" class="tiny">NOT NULL</text>
+<rect x="1878" y="1323" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1341" class="tiny" fill="#7c3aed" font-weight="700">FK</text><text x="2029" y="1341" class="field">operation_id</text><text x="2289" y="1341" class="small">UUID</text><text x="2484" y="1341" class="tiny">NOT NULL</text>
+<text x="1886" y="1368" class="tiny" fill="#7c3aed" font-weight="700">FK</text><text x="2029" y="1368" class="field">user_id</text><text x="2289" y="1368" class="small">UUID</text><text x="2484" y="1368" class="tiny">NOT NULL</text>
+<rect x="1878" y="1377" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1395" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2029" y="1395" class="field">content</text><text x="2289" y="1395" class="small">TEXT</text><text x="2484" y="1395" class="tiny">NOT NULL</text>
+<text x="1886" y="1422" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2029" y="1422" class="field">created_at</text><text x="2289" y="1422" class="small">TIMESTAMPTZ</text><text x="2484" y="1422" class="tiny">NOT NULL</text>
+<rect x="2771" y="1190" width="877" height="399" rx="10" fill="#fff" stroke="#7c3aed" stroke-width="2"/>
+<rect x="2771" y="1190" width="877" height="52" fill="#7c3aed"/>
+<text x="2789" y="1224" class="entity">AuditLog</text><rect x="2785" y="1242" width="849" height="25" fill="#f3e8ff"/>
+<text x="2793" y="1260" class="tiny" font-weight="700">KEY</text><text x="2936" y="1260" class="tiny" font-weight="700">ATTRIBUTE</text><text x="3196" y="1260" class="tiny" font-weight="700">TYPE</text><text x="3391" y="1260" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="2785" y="1269" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1287" class="tiny" fill="#7c3aed" font-weight="700">PK</text><text x="2936" y="1287" class="field">id</text><text x="3196" y="1287" class="small">UUID</text><text x="3391" y="1287" class="tiny">NOT NULL</text>
+<text x="2793" y="1314" class="tiny" fill="#7c3aed" font-weight="700">FK</text><text x="2936" y="1314" class="field">factory_id</text><text x="3196" y="1314" class="small">UUID</text><text x="3391" y="1314" class="tiny">NOT NULL</text>
+<rect x="2785" y="1323" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1341" class="tiny" fill="#7c3aed" font-weight="700">FK</text><text x="2936" y="1341" class="field">actor_user_id</text><text x="3196" y="1341" class="small">UUID</text><text x="3391" y="1341" class="tiny">NULL for system only</text>
+<text x="2793" y="1368" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1368" class="field">action</text><text x="3196" y="1368" class="small">VARCHAR(80)</text><text x="3391" y="1368" class="tiny">NOT NULL</text>
+<rect x="2785" y="1377" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1395" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1395" class="field">entity_type</text><text x="3196" y="1395" class="small">VARCHAR(120)</text><text x="3391" y="1395" class="tiny">NOT NULL</text>
+<text x="2793" y="1422" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1422" class="field">entity_id</text><text x="3196" y="1422" class="small">UUID</text><text x="3391" y="1422" class="tiny">NOT NULL</text>
+<rect x="2785" y="1431" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1449" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1449" class="field">old_values</text><text x="3196" y="1449" class="small">JSONB</text><text x="3391" y="1449" class="tiny">NULL</text>
+<text x="2793" y="1476" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1476" class="field">new_values</text><text x="3196" y="1476" class="small">JSONB</text><text x="3391" y="1476" class="tiny">NULL</text>
+<rect x="2785" y="1485" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1503" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1503" class="field">reason</text><text x="3196" y="1503" class="small">TEXT</text><text x="3391" y="1503" class="tiny">NULL</text>
+<text x="2793" y="1530" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1530" class="field">correlation_id</text><text x="3196" y="1530" class="small">UUID</text><text x="3391" y="1530" class="tiny">NULL</text>
+<rect x="2785" y="1539" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1557" class="tiny" fill="#7c3aed" font-weight="700"></text><text x="2936" y="1557" class="field">created_at</text><text x="3196" y="1557" class="small">TIMESTAMPTZ</text><text x="3391" y="1557" class="tiny">NOT NULL</text>
+<rect x="50" y="1620" width="877" height="318" rx="10" fill="#fff" stroke="#6d28d9" stroke-width="2"/>
+<rect x="50" y="1620" width="877" height="52" fill="#6d28d9"/>
+<text x="68" y="1654" class="entity">CompensationRule</text><rect x="64" y="1672" width="849" height="25" fill="#ede9fe"/>
+<text x="72" y="1690" class="tiny" font-weight="700">KEY</text><text x="215" y="1690" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="1690" class="tiny" font-weight="700">TYPE</text><text x="670" y="1690" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="1699" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1717" class="tiny" fill="#6d28d9" font-weight="700">PK</text><text x="215" y="1717" class="field">id</text><text x="475" y="1717" class="small">UUID</text><text x="670" y="1717" class="tiny">NOT NULL</text>
+<text x="72" y="1744" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="215" y="1744" class="field">factory_id</text><text x="475" y="1744" class="small">UUID</text><text x="670" y="1744" class="tiny">NOT NULL</text>
+<rect x="64" y="1753" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1771" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="215" y="1771" class="field">operation_id</text><text x="475" y="1771" class="small">UUID</text><text x="670" y="1771" class="tiny">NOT NULL</text>
+<text x="72" y="1798" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="1798" class="field">calculation_type</text><text x="475" y="1798" class="small">VARCHAR(30)</text><text x="670" y="1798" class="tiny">NOT NULL</text>
+<rect x="64" y="1807" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1825" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="1825" class="field">rate</text><text x="475" y="1825" class="small">NUMERIC(12,4)</text><text x="670" y="1825" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<text x="72" y="1852" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="1852" class="field">effective_from</text><text x="475" y="1852" class="small">TIMESTAMPTZ</text><text x="670" y="1852" class="tiny">NOT NULL</text>
+<rect x="64" y="1861" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="1879" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="1879" class="field">effective_until</text><text x="475" y="1879" class="small">TIMESTAMPTZ</text><text x="670" y="1879" class="tiny">NULL</text>
+<text x="72" y="1906" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="1906" class="field">created_at</text><text x="475" y="1906" class="small">TIMESTAMPTZ</text><text x="670" y="1906" class="tiny">NOT NULL</text>
+<rect x="957" y="1620" width="877" height="345" rx="10" fill="#fff" stroke="#6d28d9" stroke-width="2"/>
+<rect x="957" y="1620" width="877" height="52" fill="#6d28d9"/>
+<text x="975" y="1654" class="entity">CompensationStatement</text><rect x="971" y="1672" width="849" height="25" fill="#ede9fe"/>
+<text x="979" y="1690" class="tiny" font-weight="700">KEY</text><text x="1122" y="1690" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="1690" class="tiny" font-weight="700">TYPE</text><text x="1577" y="1690" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="1699" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1717" class="tiny" fill="#6d28d9" font-weight="700">PK</text><text x="1122" y="1717" class="field">id</text><text x="1382" y="1717" class="small">UUID</text><text x="1577" y="1717" class="tiny">NOT NULL</text>
+<text x="979" y="1744" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="1122" y="1744" class="field">factory_id</text><text x="1382" y="1744" class="small">UUID</text><text x="1577" y="1744" class="tiny">NOT NULL</text>
+<rect x="971" y="1753" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1771" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="1122" y="1771" class="field">operator_id</text><text x="1382" y="1771" class="small">UUID</text><text x="1577" y="1771" class="tiny">NOT NULL</text>
+<text x="979" y="1798" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="1122" y="1798" class="field">period_start</text><text x="1382" y="1798" class="small">TIMESTAMPTZ</text><text x="1577" y="1798" class="tiny">NOT NULL</text>
+<rect x="971" y="1807" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1825" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="1122" y="1825" class="field">period_end</text><text x="1382" y="1825" class="small">TIMESTAMPTZ</text><text x="1577" y="1825" class="tiny">NOT NULL; CHECK &gt; start</text>
+<text x="979" y="1852" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="1122" y="1852" class="field">total_amount</text><text x="1382" y="1852" class="small">NUMERIC(12,2)</text><text x="1577" y="1852" class="tiny">NOT NULL; CHECK &gt;= 0</text>
+<rect x="971" y="1861" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1879" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="1122" y="1879" class="field">status</text><text x="1382" y="1879" class="small">VARCHAR(40)</text><text x="1577" y="1879" class="tiny">NOT NULL</text>
+<text x="979" y="1906" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="1122" y="1906" class="field">generated_by_user_id</text><text x="1382" y="1906" class="small">UUID</text><text x="1577" y="1906" class="tiny">NULL for automated</text>
+<rect x="971" y="1915" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="1933" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="1122" y="1933" class="field">generated_at</text><text x="1382" y="1933" class="small">TIMESTAMPTZ</text><text x="1577" y="1933" class="tiny">NOT NULL</text>
+<rect x="1864" y="1620" width="877" height="318" rx="10" fill="#fff" stroke="#6d28d9" stroke-width="2"/>
+<rect x="1864" y="1620" width="877" height="52" fill="#6d28d9"/>
+<text x="1882" y="1654" class="entity">CompensationStatementItem</text><rect x="1878" y="1672" width="849" height="25" fill="#ede9fe"/>
+<text x="1886" y="1690" class="tiny" font-weight="700">KEY</text><text x="2029" y="1690" class="tiny" font-weight="700">ATTRIBUTE</text><text x="2289" y="1690" class="tiny" font-weight="700">TYPE</text><text x="2484" y="1690" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="1878" y="1699" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1717" class="tiny" fill="#6d28d9" font-weight="700">PK</text><text x="2029" y="1717" class="field">id</text><text x="2289" y="1717" class="small">UUID</text><text x="2484" y="1717" class="tiny">NOT NULL</text>
+<text x="1886" y="1744" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="2029" y="1744" class="field">factory_id</text><text x="2289" y="1744" class="small">UUID</text><text x="2484" y="1744" class="tiny">NOT NULL</text>
+<rect x="1878" y="1753" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1771" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="2029" y="1771" class="field">statement_id</text><text x="2289" y="1771" class="small">UUID</text><text x="2484" y="1771" class="tiny">NOT NULL</text>
+<text x="1886" y="1798" class="tiny" fill="#6d28d9" font-weight="700">FK; UQ</text><text x="2029" y="1798" class="field">contribution_id</text><text x="2289" y="1798" class="small">UUID</text><text x="2484" y="1798" class="tiny">NOT NULL</text>
+<rect x="1878" y="1807" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1825" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2029" y="1825" class="field">applied_rate</text><text x="2289" y="1825" class="small">NUMERIC(12,4)</text><text x="2484" y="1825" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<text x="1886" y="1852" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2029" y="1852" class="field">quantity</text><text x="2289" y="1852" class="small">INTEGER</text><text x="2484" y="1852" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<rect x="1878" y="1861" width="849" height="26" fill="#f7f9fc"/>
+<text x="1886" y="1879" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2029" y="1879" class="field">amount</text><text x="2289" y="1879" class="small">NUMERIC(12,2)</text><text x="2484" y="1879" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<text x="1886" y="1906" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2029" y="1906" class="field">currency</text><text x="2289" y="1906" class="small">CHAR(3)</text><text x="2484" y="1906" class="tiny">NULL; unresolved source</text>
+<rect x="2771" y="1620" width="877" height="291" rx="10" fill="#fff" stroke="#6d28d9" stroke-width="2"/>
+<rect x="2771" y="1620" width="877" height="52" fill="#6d28d9"/>
+<text x="2789" y="1654" class="entity">CompensationAdjustment</text><rect x="2785" y="1672" width="849" height="25" fill="#ede9fe"/>
+<text x="2793" y="1690" class="tiny" font-weight="700">KEY</text><text x="2936" y="1690" class="tiny" font-weight="700">ATTRIBUTE</text><text x="3196" y="1690" class="tiny" font-weight="700">TYPE</text><text x="3391" y="1690" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="2785" y="1699" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1717" class="tiny" fill="#6d28d9" font-weight="700">PK</text><text x="2936" y="1717" class="field">id</text><text x="3196" y="1717" class="small">UUID</text><text x="3391" y="1717" class="tiny">NOT NULL</text>
+<text x="2793" y="1744" class="tiny" fill="#6d28d9" font-weight="700">FK; tenant key</text><text x="2936" y="1744" class="field">factory_id</text><text x="3196" y="1744" class="small">UUID</text><text x="3391" y="1744" class="tiny">NOT NULL</text>
+<rect x="2785" y="1753" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1771" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="2936" y="1771" class="field">statement_id</text><text x="3196" y="1771" class="small">UUID</text><text x="3391" y="1771" class="tiny">NOT NULL</text>
+<text x="2793" y="1798" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2936" y="1798" class="field">amount</text><text x="3196" y="1798" class="small">NUMERIC(12,2)</text><text x="3391" y="1798" class="tiny">NOT NULL; signed</text>
+<rect x="2785" y="1807" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1825" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2936" y="1825" class="field">reason</text><text x="3196" y="1825" class="small">TEXT</text><text x="3391" y="1825" class="tiny">NOT NULL</text>
+<text x="2793" y="1852" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="2936" y="1852" class="field">recorded_by_user_id</text><text x="3196" y="1852" class="small">UUID</text><text x="3391" y="1852" class="tiny">NOT NULL</text>
+<rect x="2785" y="1861" width="849" height="26" fill="#f7f9fc"/>
+<text x="2793" y="1879" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="2936" y="1879" class="field">created_at</text><text x="3196" y="1879" class="small">TIMESTAMPTZ</text><text x="3391" y="1879" class="tiny">NOT NULL</text>
+<rect x="50" y="1990" width="877" height="291" rx="10" fill="#fff" stroke="#6d28d9" stroke-width="2"/>
+<rect x="50" y="1990" width="877" height="52" fill="#6d28d9"/>
+<text x="68" y="2024" class="entity">Payment</text><rect x="64" y="2042" width="849" height="25" fill="#ede9fe"/>
+<text x="72" y="2060" class="tiny" font-weight="700">KEY</text><text x="215" y="2060" class="tiny" font-weight="700">ATTRIBUTE</text><text x="475" y="2060" class="tiny" font-weight="700">TYPE</text><text x="670" y="2060" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="64" y="2069" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="2087" class="tiny" fill="#6d28d9" font-weight="700">PK</text><text x="215" y="2087" class="field">id</text><text x="475" y="2087" class="small">UUID</text><text x="670" y="2087" class="tiny">NOT NULL</text>
+<text x="72" y="2114" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="215" y="2114" class="field">statement_id</text><text x="475" y="2114" class="small">UUID</text><text x="670" y="2114" class="tiny">NOT NULL</text>
+<rect x="64" y="2123" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="2141" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="2141" class="field">amount</text><text x="475" y="2141" class="small">NUMERIC(12,2)</text><text x="670" y="2141" class="tiny">NOT NULL; CHECK &gt; 0</text>
+<text x="72" y="2168" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="2168" class="field">status</text><text x="475" y="2168" class="small">VARCHAR(20)</text><text x="670" y="2168" class="tiny">CHECK PENDING/COMPLETED</text>
+<rect x="64" y="2177" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="2195" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="2195" class="field">paid_at</text><text x="475" y="2195" class="small">TIMESTAMPTZ</text><text x="670" y="2195" class="tiny">NULL iff PENDING</text>
+<text x="72" y="2222" class="tiny" fill="#6d28d9" font-weight="700">FK</text><text x="215" y="2222" class="field">recorded_by_user_id</text><text x="475" y="2222" class="small">UUID</text><text x="670" y="2222" class="tiny">NOT NULL</text>
+<rect x="64" y="2231" width="849" height="26" fill="#f7f9fc"/>
+<text x="72" y="2249" class="tiny" fill="#6d28d9" font-weight="700"></text><text x="215" y="2249" class="field">notes</text><text x="475" y="2249" class="small">TEXT</text><text x="670" y="2249" class="tiny">NULL</text>
+<rect x="957" y="1990" width="877" height="318" rx="10" fill="#fff" stroke="#0f766e" stroke-width="2"/>
+<rect x="957" y="1990" width="877" height="52" fill="#0f766e"/>
+<text x="975" y="2024" class="entity">Notification</text><rect x="971" y="2042" width="849" height="25" fill="#ccfbf1"/>
+<text x="979" y="2060" class="tiny" font-weight="700">KEY</text><text x="1122" y="2060" class="tiny" font-weight="700">ATTRIBUTE</text><text x="1382" y="2060" class="tiny" font-weight="700">TYPE</text><text x="1577" y="2060" class="tiny" font-weight="700">NULLABILITY / RULE</text>
+<rect x="971" y="2069" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="2087" class="tiny" fill="#0f766e" font-weight="700">PK</text><text x="1122" y="2087" class="field">id</text><text x="1382" y="2087" class="small">UUID</text><text x="1577" y="2087" class="tiny">NOT NULL</text>
+<text x="979" y="2114" class="tiny" fill="#0f766e" font-weight="700">FK</text><text x="1122" y="2114" class="field">factory_id</text><text x="1382" y="2114" class="small">UUID</text><text x="1577" y="2114" class="tiny">NOT NULL</text>
+<rect x="971" y="2123" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="2141" class="tiny" fill="#0f766e" font-weight="700">FK</text><text x="1122" y="2141" class="field">recipient_user_id</text><text x="1382" y="2141" class="small">UUID</text><text x="1577" y="2141" class="tiny">NOT NULL</text>
+<text x="979" y="2168" class="tiny" fill="#0f766e" font-weight="700"></text><text x="1122" y="2168" class="field">type</text><text x="1382" y="2168" class="small">VARCHAR(80)</text><text x="1577" y="2168" class="tiny">NOT NULL</text>
+<rect x="971" y="2177" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="2195" class="tiny" fill="#0f766e" font-weight="700"></text><text x="1122" y="2195" class="field">title</text><text x="1382" y="2195" class="small">VARCHAR(255)</text><text x="1577" y="2195" class="tiny">NOT NULL</text>
+<text x="979" y="2222" class="tiny" fill="#0f766e" font-weight="700"></text><text x="1122" y="2222" class="field">message</text><text x="1382" y="2222" class="small">TEXT</text><text x="1577" y="2222" class="tiny">NOT NULL</text>
+<rect x="971" y="2231" width="849" height="26" fill="#f7f9fc"/>
+<text x="979" y="2249" class="tiny" fill="#0f766e" font-weight="700"></text><text x="1122" y="2249" class="field">is_read</text><text x="1382" y="2249" class="small">BOOLEAN</text><text x="1577" y="2249" class="tiny">NOT NULL; DEFAULT FALSE</text>
+<text x="979" y="2276" class="tiny" fill="#0f766e" font-weight="700"></text><text x="1122" y="2276" class="field">created_at</text><text x="1382" y="2276" class="small">TIMESTAMPTZ</text><text x="1577" y="2276" class="tiny">NOT NULL</text>
+<rect class="panel" x="50" y="2340" width="3620" height="340" rx="12"/><text x="72" y="2376" class="section">RELATIONSHIPS AND CARDINALITIES</text>
+<text x="75" y="2412" class="small">User 1:N Membership; Factory 1:N Membership</text>
+<text x="75" y="2435" class="small">Role 1:N Membership; Factory 1:N Role</text>
+<text x="75" y="2458" class="small">Role N:M Permission via RolePermission</text>
+<text x="75" y="2481" class="small">Factory 1:N Operator and Terminal</text>
+<text x="75" y="2504" class="small">User 1:N Batch (created_by)</text>
+<text x="75" y="2527" class="small">Factory 1:N Batch and BatchTemplate</text>
+<text x="75" y="2550" class="small">BatchTemplate 0..1 -&gt; 0..N Batch</text>
+<text x="75" y="2573" class="small">Batch 1:N BatchVariant and Operation</text>
+<text x="1265" y="2412" class="small">Operation 1:N OperationVariant</text>
+<text x="1265" y="2435" class="small">BatchVariant 1:N OperationVariant</text>
+<text x="1265" y="2458" class="small">OperationVariant 1:N Contribution</text>
+<text x="1265" y="2481" class="small">Operator 1:N Contribution</text>
+<text x="1265" y="2504" class="small">Terminal 1:N Contribution</text>
+<text x="1265" y="2527" class="small">Operation 1:N OperationNote</text>
+<text x="1265" y="2550" class="small">Factory 1:N AuditLog</text>
+<text x="1265" y="2573" class="small">User 1:N AuditLog when actor is a user</text>
+<text x="2455" y="2412" class="small">Operation 1:N CompensationRule</text>
+<text x="2455" y="2435" class="small">Factory 1:N CompensationStatement</text>
+<text x="2455" y="2458" class="small">Operator 1:N CompensationStatement</text>
+<text x="2455" y="2481" class="small">Statement 1:N StatementItem, Payment, Adjustment</text>
+<text x="2455" y="2504" class="small">Contribution 0..1:1 StatementItem</text>
+<text x="2455" y="2527" class="small">User 1:N Adjustment and Payment</text>
+<text x="2455" y="2550" class="small">Factory 1:N Notification</text>
+<text x="2455" y="2573" class="small">User 1:N Notification recipient</text>
+<rect class="panel" x="50" y="2710" width="3620" height="435" rx="12"/><text x="72" y="2746" class="section">UNIQUE, QUANTITY, MONEY, AND STATE CONSTRAINTS</text>
+<text x="75" y="2782" class="small">UNIQUE User.email (global)</text>
+<text x="75" y="2805" class="small">UNIQUE Membership(user_id, factory_id)</text>
+<text x="75" y="2828" class="small">UNIQUE Operator(factory_id, operator_code)</text>
+<text x="75" y="2851" class="small">UNIQUE RolePermission(role_id, permission_id)</text>
+<text x="75" y="2874" class="small">UNIQUE OperationVariant(operation_id, batch_variant_id)</text>
+<text x="75" y="2897" class="small">UNIQUE Statement(factory_id, operator_id, period_start, period_end)</text>
+<text x="75" y="2920" class="small">UNIQUE StatementItem(contribution_id)</text>
+<text x="75" y="2943" class="small">Batch code uniqueness scope: confirm</text>
+<text x="1265" y="2782" class="small">CHECK Batch.total_quantity &gt; 0</text>
+<text x="1265" y="2805" class="small">CHECK BatchVariant.quantity &gt; 0</text>
+<text x="1265" y="2828" class="small">CHECK OperationVariant.target_quantity &gt; 0</text>
+<text x="1265" y="2851" class="small">CHECK Contribution.quantity &gt; 0</text>
+<text x="1265" y="2874" class="small">CHECK StatementItem.quantity &gt; 0</text>
+<text x="1265" y="2897" class="small">SUM BatchVariant.quantity = Batch.total_quantity</text>
+<text x="1265" y="2920" class="small">SUM ACTIVE Contribution.quantity &lt;= target_quantity</text>
+<text x="1265" y="2943" class="small">Cross-row sums validated transactionally</text>
+<text x="2455" y="2782" class="small">CHECK CompensationRule.rate &gt; 0</text>
+<text x="2455" y="2805" class="small">CHECK StatementItem.applied_rate and amount &gt; 0</text>
+<text x="2455" y="2828" class="small">CHECK Payment.amount &gt; 0</text>
+<text x="2455" y="2851" class="small">Adjustment.amount is signed; zero policy unresolved</text>
+<text x="2455" y="2874" class="small">Payment.status IN (PENDING, COMPLETED)</text>
+<text x="2455" y="2897" class="small">PENDING =&gt; paid_at IS NULL; COMPLETED =&gt; paid_at IS NOT NULL</text>
+<text x="2455" y="2920" class="small">Payments &lt;= outstanding statement balance; transactional</text>
+<text x="2455" y="2943" class="small">Statement period_start &lt; period_end</text>
+<rect class="panel" x="50" y="3170" width="3620" height="460" rx="12"/><text x="72" y="3206" class="section">TENANT INTEGRITY AND SECURITY NOTES</text>
+<text x="75" y="3242" class="small">Composite keys bind Membership role to same Factory.</text>
+<text x="75" y="3265" class="small">Batch.template_id and created_by must resolve inside Batch Factory.</text>
+<text x="75" y="3288" class="small">Operation and BatchVariant composite keys bind to same Batch and Factory.</text>
+<text x="75" y="3311" class="small">Contribution carries factory_id for same-Factory OperationVariant, Operator, Terminal FKs.</text>
+<text x="75" y="3334" class="small">StatementItem and Adjustment carry factory_id for tenant-safe composite FKs.</text>
+<text x="1265" y="3242" class="small">Notification(recipient_user_id, factory_id) references Membership.</text>
+<text x="1265" y="3265" class="small">AuditLog(actor_user_id, factory_id) references Membership when actor is a user.</text>
+<text x="1265" y="3288" class="small">Payment intentionally has no factory_id or operator_id; derive tenant from statement.</text>
+<text x="1265" y="3311" class="small">A database constraint trigger validates payment recorder membership against statement Factory.</text>
+<text x="1265" y="3334" class="small">Tenant integrity must not rely only on application filtering.</text>
+<text x="2455" y="3242" class="small">ACTIVE contributions consume capacity; WITHDRAWN stays stored and is excluded.</text>
+<text x="2455" y="3265" class="small">Withdrawal requires authorization, reason, and old/new AuditLog values.</text>
+<text x="2455" y="3288" class="small">Operator stores only Argon2id pin_hash; Terminal credential_hash is separate.</text>
+<text x="2455" y="3311" class="small">No failed-attempt fields on Operator: CON-20 limits Operator attributes.</text>
+<text x="2455" y="3334" class="small">No Discrepancy, ContributionCorrection, SpecialEvent, or participant entity.</text>
+<text x="50" y="3670" class="small">RF-57: five failed attempts in two minutes, then temporary lockout. Lockout-state storage is unresolved; CON-20 prevents adding the proposed attempt counters to Operator without an approved requirements change.</text></svg>
