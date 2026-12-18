@@ -2,10 +2,10 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from app.models.identity import Membership, Permission, RolePermission, User
+from app.models.identity import Membership, Permission, Role, RolePermission, User
 
 
 def require_factory_permission(
@@ -15,8 +15,27 @@ def require_factory_permission(
 
     Raises LookupError for anyone without an active membership, so a foreign
     Factory looks like a nonexistent one, and PermissionError for a member whose
-    role lacks the permission.
+    role lacks the permission. The Owner role holds every permission, including
+    permissions added in the future, without any RolePermission rows.
     """
+    owner_membership = session.scalar(
+        select(Membership)
+        .join(User, User.id == Membership.user_id)
+        .join(
+            Role,
+            and_(Role.id == Membership.role_id, Role.factory_id == Membership.factory_id),
+        )
+        .where(
+            Membership.user_id == actor_user_id,
+            Membership.factory_id == factory_id,
+            Membership.status == "ACTIVE",
+            User.status == "ACTIVE",
+            Role.system_key == "OWNER",
+        )
+        .with_for_update(of=Membership)
+    )
+    if owner_membership is not None:
+        return
     membership = session.scalar(
         select(Membership)
         .join(

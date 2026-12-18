@@ -56,6 +56,7 @@ erDiagram
         UUID factory_id FK "NOT NULL"
         VARCHAR name "NOT NULL"
         TEXT description "NULL"
+        VARCHAR system_key "NULL"
     }
     Permission {
         UUID id PK
@@ -309,6 +310,7 @@ Use composite unique keys such as `(id, factory_id)` and tenant-bearing foreign 
 - Contribution withdrawal is authorized, reasoned, retained, and audited with actor plus previous/new values. No `Discrepancy` or `ContributionCorrection` entity is introduced.
 - Contribution corrections, payment status transitions, and Factory setting changes use transaction-local audit context (`traza.actor_user_id`, `traza.reason`). For every payment status transition, `payment.status_changed` stores `{"status": old}` and `{"status": new}` with a required responsible user, reason, and timestamp. The initial schema seeds the approved permission catalog: `contributions.correct`, `payments.manage`, `compensation.adjust`, `factory.settings.manage`, and `operations.manage`. Default RolePermission grants still require a Product Owner-approved matrix.
 - New or reactivated ACTIVE Contribution records are accepted only while the Operation is `OPEN`; a PostgreSQL trigger checks this independently of the API service. Existing contribution corrections and withdrawals may proceed after the Operation closes.
+- RBAC (migration 0003): the Owner is the one special role, identified by `Role.system_key = 'OWNER'` (never by name; at most one per Factory, any number of Owner memberships). The Owner holds every permission implicitly, including future ones, so it has no RolePermission rows; Supervisor, Accountant and every other role are ordinary customizable roles. Role names are unique per Factory ignoring case. Only Owners administer roles and memberships, with a mandatory reason, and each change is audited (`role.created/updated/deleted`, `role.permission_granted/revoked`, `membership.role_changed`). PostgreSQL rejects modifying or deleting the Owner role and leaving a Factory without an active Owner, serializing concurrent attempts on the Owner role row. Foreign or nonexistent Factory resources answer 404 with the same message; a member who is not an Owner gets 403.
 - PostgreSQL guards reject UPDATE/DELETE of CompensationStatement, StatementItem, CompensationAdjustment, Payment, Contribution, and AuditLog history rows; a TRUNCATE trigger protects AuditLog. Application database roles must not own these tables or have privileges to disable/drop triggers. A database owner/superuser can still alter or disable the guards.
 - Metadata `create_all()` installs PostgreSQL guards for isolated tests. The review-only Alembic initial schema revision creates tables and constraints without trigger side effects; a second explicit revision installs trigger functions and triggers. Neither revision has been applied.
 - CON-25 excludes `SpecialEvent` and participant entities. RF-33 corrections and RF-34 compensation adjustments do not inherently require a separate event workflow; see reconciliation report.

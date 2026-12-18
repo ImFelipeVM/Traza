@@ -117,12 +117,23 @@ class Role(Base):
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_roles_factory", ondelete="RESTRICT"
         ),
+        CheckConstraint("system_key IS NULL OR system_key = 'OWNER'", name="ck_roles_system_key"),
+        CheckConstraint("btrim(name) <> ''", name="ck_roles_name_not_blank"),
+        # One Owner role per Factory (with any number of Owner members) and
+        # case-insensitive unique visible names.
+        Index(
+            "uq_roles_factory_owner", "factory_id", unique=True,
+            postgresql_where=text("system_key = 'OWNER'"),
+        ),
+        Index("uq_roles_factory_lower_name", "factory_id", text("lower(name)"), unique=True),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Stable identity of the one special role. The visible name never grants authority.
+    system_key: Mapped[str | None] = mapped_column(String, nullable=True)
 
     factory: Mapped[Factory] = relationship(back_populates="roles")
     memberships: Mapped[list[Membership]] = relationship(

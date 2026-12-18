@@ -11,7 +11,7 @@ from uuid import UUID
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -119,13 +119,16 @@ def _notify_factory_owners(
 ) -> None:
     owner_ids = session.scalars(
         select(Membership.user_id)
-        .join(Role, Role.id == Membership.role_id)
+        .join(
+            Role,
+            and_(Role.id == Membership.role_id, Role.factory_id == Membership.factory_id),
+        )
         .join(User, User.id == Membership.user_id)
         .where(
             Membership.factory_id == factory_id,
             Membership.status == "ACTIVE",
             User.status == "ACTIVE",
-            func.lower(Role.name) == "owner",
+            Role.system_key == "OWNER",
         )
     ).all()
     session.add_all(

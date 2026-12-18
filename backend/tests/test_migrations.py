@@ -147,5 +147,61 @@ class MigrationStructureTests(unittest.TestCase):
         self.assertIn("CONSTRAINT uq_operations_id_factory UNIQUE (id, factory_id)", operations)
 
 
+class RbacMigrationTests(unittest.TestCase):
+    """0003 is an incremental revision; 0001 and 0002 are never edited for RBAC."""
+
+    def setUp(self) -> None:
+        self.rbac = load_revision("0003_rbac.py")
+
+    def test_revision_is_chained_after_the_trigger_revision(self) -> None:
+        self.assertEqual(self.rbac.down_revision, "0002_postgresql_triggers")
+        self.assertEqual(self.rbac.revision, "0003_rbac")
+
+    def test_earlier_revisions_do_not_mention_the_new_column(self) -> None:
+        for name in ("0001_initial_schema.py", "0002_postgresql_triggers.py"):
+            self.assertNotIn("system_key", (VERSIONS / name).read_text(encoding="utf-8"), name)
+
+    def test_statements_are_safe_for_raw_execution(self) -> None:
+        statements = self.rbac.SCHEMA_DDL + self.rbac.FUNCTION_DDL + self.rbac.TRIGGER_DDL
+        self.assertFalse(any("%%" in ddl for ddl in statements))
+        self.assertFalse(any("DROP TABLE" in ddl for ddl in statements))
+
+    def test_upgrade_runs_every_statement_without_parameter_parsing(self) -> None:
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        with patch.object(self.rbac, "op") as op, patch.object(self.rbac, "sa") as sa:
+            op.get_bind.return_value = bind
+            sa.inspect.return_value.get_table_names.return_value = list(self.rbac.REQUIRED_TABLES)
+            self.rbac.upgrade()
+        calls = bind.exec_driver_sql.call_args_list
+        expected = (
+            self.rbac.SCHEMA_DDL + self.rbac.BACKFILL_DDL + self.rbac.FUNCTION_DDL + self.rbac.TRIGGER_DDL
+        )
+        self.assertEqual([call.args[0] for call in calls], list(expected))
+        self.assertTrue(all(call.kwargs["execution_options"] == {"no_parameters": True} for call in calls))
+
+    def test_metadata_installs_the_same_guards_as_the_migration(self) -> None:
+        """create_all-based databases and migrated databases must not drift apart."""
+        from app.db import postgresql_integrity as integrity
+
+        def normal(sql: str) -> str:
+            return " ".join(sql.replace("%%", "%").split())
+
+        registered = {normal(sql) for sql in integrity._FUNCTIONS + integrity._TRIGGERS}
+        for statement in self.rbac.FUNCTION_DDL + self.rbac.TRIGGER_DDL:
+            with self.subTest(statement=normal(statement)[:80]):
+                self.assertIn(normal(statement), registered)
+
+    def test_model_and_migration_agree_on_role_identity_constraints(self) -> None:
+        roles = Base.metadata.tables["roles"]
+        self.assertIn("system_key", roles.c)
+        names = {constraint.name for constraint in roles.constraints} | {index.name for index in roles.indexes}
+        self.assertTrue({"ck_roles_system_key", "ck_roles_name_not_blank"} <= names)
+        self.assertTrue({"uq_roles_factory_owner", "uq_roles_factory_lower_name"} <= names)
+        migration_sql = " ".join(self.rbac.SCHEMA_DDL)
+        for name in ("ck_roles_system_key", "ck_roles_name_not_blank", "uq_roles_factory_owner", "uq_roles_factory_lower_name"):
+            self.assertIn(name, migration_sql)
+
+
 if __name__ == "__main__":
     unittest.main()

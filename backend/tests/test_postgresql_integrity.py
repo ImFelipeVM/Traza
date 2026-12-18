@@ -32,6 +32,7 @@ from app.api.routes import adjustments as adjustment_routes
 from app.api.routes import factory_settings as settings_routes
 from app.api.routes import notifications as notification_routes
 from app.api.routes import payments as payment_routes
+from app.api.routes import rbac as rbac_routes
 from app.api.routes.operator_production import ContributionCreate, create_contribution
 from app.db.audit_context import set_audit_context
 from app.db.base import Base
@@ -67,6 +68,8 @@ from app.services.compensation import (
 from app.services.authentication import digest_session_token
 from app.services import cadence as cadence_service
 from app.services import compensation as compensation_service
+from app.services import rbac as rbac_service
+from app.services.authorization import require_factory_permission
 from app.services.cadence import factory_period_for_date, set_factory_cadences
 from app.services.operator_authentication import (
     _fingerprint,
@@ -517,6 +520,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
 
     def test_operator_pin_lockout_persists_and_notifies_active_factory_owner(self) -> None:
         ids = self.seed_factory()
+        owner_user_id = self.add_keyed_owner(ids)
         now = datetime.now(timezone.utc)
         for attempt in range(5):
             session = self.Session()
@@ -541,7 +545,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         notification = session.scalar(
             select(Notification).where(
                 Notification.factory_id == ids["factory_id"],
-                Notification.recipient_user_id == ids["user_id"],
+                Notification.recipient_user_id == owner_user_id,
                 Notification.type == "OPERATOR_AUTH_LOCKOUT",
             )
         )
@@ -1569,6 +1573,538 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         for name in names:
             with self.subTest(call=name):
                 self.assertEqual(self.respond(calls[name])[0], 403)
+
+    # --- Block 5: role-based access control per Factory -----------------------
+
+    RBAC_CODES = (
+        "payments.manage",
+        "contributions.correct",
+        "compensation.adjust",
+        "factory.settings.manage",
+        "operations.manage",
+    )
+
+    def seed_rbac(self, *, second_owner: bool = True) -> dict[str, object]:
+        """Factory A with an Owner role, a custom role and look-alikes; Factory B beside it."""
+        ids: dict[str, object] = {
+            name: uuid4()
+            for name in (
+                "factory", "other_factory", "owner_role", "supervisor_role", "decoy_role",
+                "other_owner_role", "owner_a", "owner_b", "supervisor", "decoy", "outsider",
+                "other_owner",
+            )
+        }
+        with self.Session() as session:
+            permissions = [Permission(id=uuid4(), code=code, description=code) for code in self.RBAC_CODES]
+            session.add_all(
+                [
+                    Factory(id=ids["factory"], name="A", status="ACTIVE", **FACTORY_CADENCE),
+                    Factory(id=ids["other_factory"], name="B", status="ACTIVE", **FACTORY_CADENCE),
+                    *permissions,
+                    *[
+                        User(id=ids[name], email=f"{ids[name]}@example.test", password_hash="hash", status="ACTIVE")
+                        for name in ("owner_a", "owner_b", "supervisor", "decoy", "outsider", "other_owner")
+                    ],
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    # The Owner's display name is deliberately not "Owner".
+                    Role(id=ids["owner_role"], factory_id=ids["factory"], name="Dueño", system_key="OWNER"),
+                    Role(id=ids["supervisor_role"], factory_id=ids["factory"], name="Supervisor"),
+                    # Looks like an Owner by name, has no authority.
+                    Role(id=ids["decoy_role"], factory_id=ids["factory"], name="Owner"),
+                    Role(id=ids["other_owner_role"], factory_id=ids["other_factory"], name="Owner", system_key="OWNER"),
+                ]
+            )
+            session.flush()
+            session.add(
+                RolePermission(role_id=ids["supervisor_role"], permission_id=permissions[0].id)
+            )
+            members = [
+                ("owner_a", "factory", "owner_role"),
+                ("supervisor", "factory", "supervisor_role"),
+                ("decoy", "factory", "decoy_role"),
+                ("other_owner", "other_factory", "other_owner_role"),
+            ]
+            if second_owner:
+                members.append(("owner_b", "factory", "owner_role"))
+            for user, factory, role in members:
+                ids[f"{user}_membership"] = uuid4()
+                session.add(
+                    Membership(
+                        id=ids[f"{user}_membership"], user_id=ids[user],
+                        factory_id=ids[factory], role_id=ids[role], status="ACTIVE",
+                    )
+                )
+            session.commit()
+        return ids
+
+    def owners_left(self, ids: dict[str, object]) -> int:
+        with self.Session() as session:
+            return session.scalar(
+                select(func.count())
+                .select_from(Membership)
+                .join(Role, Role.id == Membership.role_id)
+                .where(
+                    Membership.factory_id == ids["factory"],
+                    Membership.status == "ACTIVE",
+                    Role.system_key == "OWNER",
+                )
+            )
+
+    def audit_actions(self, ids: dict[str, object]) -> list[AuditLog]:
+        with self.Session() as session:
+            return list(
+                session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.factory_id == ids["factory"], AuditLog.entity_type.in_(("Role", "Membership")))
+                    .order_by(AuditLog.created_at, AuditLog.action)
+                )
+            )
+
+    @contextmanager
+    def acting(self, actor, reason: str | None = "test reason"):
+        """A session whose transaction carries the audit actor, like a service call."""
+        with self.request_session() as session:
+            set_audit_context(session, actor_user_id=actor, reason=reason)
+            yield session
+
+    def test_owner_is_identified_by_system_key_not_by_name(self) -> None:
+        ids = self.seed_rbac()
+        with self.request_session() as session:
+            rbac_service.list_roles(session, actor_user_id=ids["owner_a"], factory_id=ids["factory"])
+            with self.assertRaises(PermissionError):
+                rbac_service.list_roles(session, actor_user_id=ids["decoy"], factory_id=ids["factory"])
+            with self.assertRaises(PermissionError):
+                require_factory_permission(
+                    session, actor_user_id=ids["decoy"], factory_id=ids["factory"],
+                    permission_code="payments.manage",
+                )
+            owner_view = rbac_service.get_effective_permissions(
+                session, actor_user_id=ids["owner_a"], factory_id=ids["factory"]
+            )
+            self.assertTrue(owner_view.is_owner)
+            self.assertEqual(owner_view.permission_codes, sorted(self.RBAC_CODES))
+            decoy_view = rbac_service.get_effective_permissions(
+                session, actor_user_id=ids["decoy"], factory_id=ids["factory"]
+            )
+            self.assertEqual((decoy_view.is_owner, decoy_view.permission_codes), (False, []))
+            session.add(Permission(id=uuid4(), code="future.permission", description="added later"))
+            session.commit()
+            self.assertIn(
+                "future.permission",
+                rbac_service.get_effective_permissions(
+                    session, actor_user_id=ids["owner_a"], factory_id=ids["factory"]
+                ).permission_codes,
+            )
+            for code in ("payments.manage", "future.permission"):
+                require_factory_permission(
+                    session, actor_user_id=ids["owner_a"], factory_id=ids["factory"], permission_code=code
+                )
+                session.execute(
+                    text("SELECT traza_assert_factory_permission(:u, :f, :c)"),
+                    {"u": ids["owner_a"], "f": ids["factory"], "c": code},
+                )
+            with self.assertRaises(DBAPIError) as raised:
+                session.execute(
+                    text("SELECT traza_assert_factory_permission(:u, :f, 'payments.manage')"),
+                    {"u": ids["decoy"], "f": ids["factory"]},
+                )
+            self.assertEqual(raised.exception.orig.sqlstate, "42501")
+
+    def test_owner_role_is_protected_and_custom_roles_are_free(self) -> None:
+        ids = self.seed_rbac()
+        owner = dict(actor_user_id=ids["owner_a"], factory_id=ids["factory"])
+        with self.request_session() as session:
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.update_role(
+                    session, role_id=ids["owner_role"], name="Boss", description=None,
+                    description_given=False, reason="r", **owner,
+                )
+            session.rollback()
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.delete_role(session, role_id=ids["owner_role"], reason="r", **owner)
+            session.rollback()
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.set_role_permissions(
+                    session, role_id=ids["owner_role"], permission_codes=["payments.manage"], reason="r", **owner
+                )
+            session.rollback()
+
+        # The same rules hold in PostgreSQL for anyone who bypasses the service.
+        for sql, state in (
+            ("UPDATE roles SET name = 'Boss' WHERE id = :role", "55000"),
+            ("DELETE FROM roles WHERE id = :role", "55000"),
+            ("UPDATE roles SET system_key = NULL WHERE id = :role", "55000"),
+            (
+                "INSERT INTO role_permissions (id, role_id, permission_id) "
+                "SELECT gen_random_uuid(), :role, id FROM permissions LIMIT 1",
+                "23514",
+            ),
+        ):
+            with self.subTest(sql=sql), self.assert_db_error(state):
+                with self.acting(ids["owner_a"]) as session:
+                    session.execute(text(sql), {"role": ids["owner_role"]})
+
+        # Supervisor, Contador and any other name behave like any custom role.
+        with self.request_session() as session:
+            created = rbac_service.create_role(
+                session, name="Contador", description="books", permission_codes=["payments.manage"],
+                reason="new role", **owner,
+            )
+            role_id = created.id
+            session.commit()
+            rbac_service.update_role(
+                session, role_id=role_id, name="Auxiliar", description="x", description_given=True,
+                reason="rename", **owner,
+            )
+            rbac_service.set_role_permissions(
+                session, role_id=role_id, permission_codes=["compensation.adjust", "operations.manage"],
+                reason="change", **owner,
+            )
+            session.commit()
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.create_role(
+                    session, name="SUPERVISOR", description=None, permission_codes=[],
+                    reason="duplicate", **owner,
+                )
+            session.rollback()
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.delete_role(session, role_id=ids["supervisor_role"], reason="in use", **owner)
+            session.rollback()
+            rbac_service.delete_role(session, role_id=role_id, reason="not needed", **owner)
+            session.commit()
+            self.assertIsNone(session.get(Role, role_id))
+            # Holding every permission still gives no administrative authority.
+            all_codes = [code for code in self.RBAC_CODES]
+            wide = rbac_service.create_role(
+                session, name="Administrador", description=None, permission_codes=all_codes,
+                reason="wide", **owner,
+            )
+            session.commit()
+            self.assertEqual(len(rbac_service.describe_role(session, wide)["permission_codes"]), 5)
+
+    def test_the_last_active_owner_cannot_be_removed(self) -> None:
+        ids = self.seed_rbac(second_owner=False)
+        with self.request_session() as session:
+            with self.assertRaises(rbac_service.ConflictError):
+                rbac_service.change_membership_role(
+                    session, actor_user_id=ids["owner_a"], factory_id=ids["factory"],
+                    membership_id=ids["owner_a_membership"], role_id=ids["supervisor_role"], reason="r",
+                )
+            session.rollback()
+        # Direct SQL is stopped by the database trigger, not only by the service.
+        for sql in (
+            "UPDATE memberships SET role_id = :other WHERE id = :membership",
+            "UPDATE memberships SET status = 'INACTIVE' WHERE id = :membership",
+            "DELETE FROM memberships WHERE id = :membership",
+        ):
+            with self.subTest(sql=sql), self.assert_db_error("23514", message="at least one active Owner"):
+                with self.acting(ids["owner_a"]) as session:
+                    session.execute(
+                        text(sql),
+                        {"membership": ids["owner_a_membership"], "other": ids["supervisor_role"]},
+                    )
+        self.assertEqual(self.owners_left(ids), 1)
+
+    def test_an_owner_can_step_down_when_another_owner_remains(self) -> None:
+        ids = self.seed_rbac()
+        with self.request_session() as session:
+            rbac_service.change_membership_role(
+                session, actor_user_id=ids["owner_a"], factory_id=ids["factory"],
+                membership_id=ids["owner_a_membership"], role_id=ids["supervisor_role"], reason="stepping down",
+            )
+            session.commit()
+        self.assertEqual(self.owners_left(ids), 1)
+
+    def test_two_owners_cannot_remove_each_other_at_the_same_time(self) -> None:
+        ids = self.seed_rbac()
+
+        def demote(actor, target_membership):
+            def work(session: Session):
+                try:
+                    rbac_service.change_membership_role(
+                        session, actor_user_id=ids[actor], factory_id=ids["factory"],
+                        membership_id=ids[target_membership], role_id=ids["supervisor_role"], reason="swap",
+                    )
+                    session.commit()
+                    return "changed"
+                except (PermissionError, rbac_service.ConflictError) as error:
+                    session.rollback()
+                    return type(error).__name__
+            return work
+
+        # The first Owner's change is still uncommitted when the second one arrives.
+        first = self.request_session()
+        rbac_service.change_membership_role(
+            first, actor_user_id=ids["owner_a"], factory_id=ids["factory"],
+            membership_id=ids["owner_b_membership"], role_id=ids["supervisor_role"], reason="swap",
+        )
+        waited, outcome = self.run_while_first_is_open(first, demote("owner_b", "owner_a_membership"))
+        self.assertTrue(waited, "the second Owner must wait for the first change")
+        self.assertEqual(outcome, "PermissionError")
+        self.assertEqual(self.owners_left(ids), 1)
+
+    def test_database_stops_two_owners_removing_each_other_without_the_service(self) -> None:
+        ids = self.seed_rbac()
+        first = self.request_session()
+        set_audit_context(first, actor_user_id=ids["owner_a"], reason="swap")
+        first.execute(
+            text("UPDATE memberships SET role_id = :role WHERE id = :membership"),
+            {"role": ids["supervisor_role"], "membership": ids["owner_b_membership"]},
+        )
+
+        def second_demotes_first(session: Session):
+            set_audit_context(session, actor_user_id=ids["owner_b"], reason="swap")
+            try:
+                session.execute(
+                    text("UPDATE memberships SET role_id = :role WHERE id = :membership"),
+                    {"role": ids["supervisor_role"], "membership": ids["owner_a_membership"]},
+                )
+                session.commit()
+                return "changed"
+            except DBAPIError as error:
+                session.rollback()
+                return error.orig.sqlstate
+
+        waited, outcome = self.run_while_first_is_open(first, second_demotes_first)
+        self.assertTrue(waited, "the second change must queue behind the first")
+        self.assertEqual(outcome, "23514")
+        self.assertEqual(self.owners_left(ids), 1)
+
+    def test_permission_changes_apply_on_the_next_request(self) -> None:
+        ids = self.seed_rbac()
+        member = dict(actor_user_id=ids["supervisor"], factory_id=ids["factory"])
+        with self.request_session() as session:
+            require_factory_permission(session, permission_code="payments.manage", **member)
+            session.commit()
+        with self.request_session() as session:
+            rbac_service.set_role_permissions(
+                session, actor_user_id=ids["owner_a"], factory_id=ids["factory"],
+                role_id=ids["supervisor_role"], permission_codes=["compensation.adjust"], reason="rotate",
+            )
+            session.commit()
+        with self.request_session() as session:
+            with self.assertRaises(PermissionError):
+                require_factory_permission(session, permission_code="payments.manage", **member)
+            session.rollback()
+            require_factory_permission(session, permission_code="compensation.adjust", **member)
+            self.assertEqual(
+                rbac_service.get_effective_permissions(session, **member).permission_codes,
+                ["compensation.adjust"],
+            )
+            with self.assertRaises(DBAPIError) as raised:
+                session.execute(
+                    text("SELECT traza_assert_factory_permission(:u, :f, 'payments.manage')"),
+                    {"u": ids["supervisor"], "f": ids["factory"]},
+                )
+            self.assertEqual(raised.exception.orig.sqlstate, "42501")
+
+    def test_every_rbac_change_needs_a_reason_and_leaves_an_audit_record(self) -> None:
+        ids = self.seed_rbac()
+        owner = dict(actor_user_id=ids["owner_a"], factory_id=ids["factory"])
+        calls = {
+            "create": lambda s, reason: rbac_service.create_role(
+                s, name="Nuevo", description=None, permission_codes=["payments.manage"], reason=reason, **owner),
+            "update": lambda s, reason: rbac_service.update_role(
+                s, role_id=ids["supervisor_role"], name="Jefe", description=None, description_given=False,
+                reason=reason, **owner),
+            "permissions": lambda s, reason: rbac_service.set_role_permissions(
+                s, role_id=ids["supervisor_role"], permission_codes=["operations.manage"], reason=reason, **owner),
+            "membership": lambda s, reason: rbac_service.change_membership_role(
+                s, membership_id=ids["decoy_membership"], role_id=ids["supervisor_role"], reason=reason, **owner),
+            "delete": lambda s, reason: rbac_service.delete_role(
+                s, role_id=ids["decoy_role"], reason=reason, **owner),
+        }
+        for name, call in calls.items():
+            for blank in (None, "", "   "):
+                with self.subTest(change=name, reason=blank), self.request_session() as session:
+                    with self.assertRaises(ValueError):
+                        call(session, blank)
+        self.assertEqual(self.audit_actions(ids), [])
+
+        # The database refuses an unexplained change even without the service.
+        with self.assert_db_error("23514", message="reason"):
+            with self.acting(ids["owner_a"], reason="  ") as session:
+                session.execute(
+                    text("UPDATE roles SET name = 'Sin motivo' WHERE id = :role"),
+                    {"role": ids["supervisor_role"]},
+                )
+
+        for name in ("create", "update", "permissions", "membership"):
+            with self.request_session() as session:
+                calls[name](session, f"why {name}")
+                session.commit()
+        with self.request_session() as session:
+            # decoy's role has no members now, so it can be deleted.
+            rbac_service.delete_role(session, role_id=ids["decoy_role"], reason="why delete", **owner)
+            session.commit()
+
+        logs = {(log.action, log.reason): log for log in self.audit_actions(ids)}
+        self.assertEqual(
+            sorted(action for action, _ in logs),
+            sorted([
+                "role.created", "role.permission_granted", "role.updated", "role.permission_granted",
+                "role.permission_revoked", "membership.role_changed", "role.deleted",
+            ]),
+        )
+        for log in logs.values():
+            self.assertEqual(log.actor_user_id, ids["owner_a"])
+            self.assertTrue(log.reason.startswith("why"))
+        updated = logs[("role.updated", "why update")]
+        self.assertEqual(updated.old_values["name"], "Supervisor")
+        self.assertEqual(updated.new_values["name"], "Jefe")
+        changed = logs[("membership.role_changed", "why membership")]
+        self.assertEqual(changed.old_values["role_id"], str(ids["decoy_role"]))
+        self.assertEqual(changed.new_values["role_id"], str(ids["supervisor_role"]))
+        revoked = logs[("role.permission_revoked", "why permissions")]
+        self.assertEqual(revoked.old_values["permission_code"], "payments.manage")
+        deleted = logs[("role.deleted", "why delete")]
+        self.assertEqual(deleted.old_values["name"], "Owner")
+
+    def test_role_constraints_are_enforced_by_the_database(self) -> None:
+        ids = self.seed_rbac()
+        cases = (
+            ("23505", "uq_roles_factory_owner", "Second", "OWNER"),
+            ("23505", "uq_roles_factory_lower_name", "SUPERVISOR", None),
+            ("23514", "ck_roles_name_not_blank", "   ", None),
+            ("23514", "ck_roles_system_key", "Admin", "ADMIN"),
+        )
+        for state, constraint, name, key in cases:
+            with self.subTest(constraint=constraint), self.assert_db_error(state, constraint=constraint):
+                with self.request_session() as session:
+                    session.execute(
+                        text("INSERT INTO roles (id, factory_id, name, system_key) VALUES (:id, :f, :n, :k)"),
+                        {"id": uuid4(), "f": ids["factory"], "n": name, "k": key},
+                    )
+        # Another Factory may reuse a name; only one Owner role per Factory is allowed.
+        with self.request_session() as session:
+            session.execute(
+                text("INSERT INTO roles (id, factory_id, name) VALUES (:id, :f, 'Supervisor')"),
+                {"id": uuid4(), "f": ids["other_factory"]},
+            )
+            session.commit()
+
+    def rbac_calls(self, ids: dict[str, object], actor, *, factory=None, role=None, membership=None):
+        """Every RBAC endpoint, called as `actor` against `factory`."""
+        factory_id = factory or ids["factory"]
+        role_id = role or ids["supervisor_role"]
+        membership_id = membership or ids["decoy_membership"]
+        principal = SimpleNamespace(user_id=actor)
+        new_role = rbac_routes.RoleCreate(name="Otro", permission_codes=[], reason="because")
+        return {
+            "me": lambda db: rbac_routes.read_my_permissions(factory_id=factory_id, principal=principal, db=db),
+            "catalog": lambda db: rbac_routes.read_permission_catalog(factory_id=factory_id, principal=principal, db=db),
+            "list roles": lambda db: rbac_routes.read_roles(factory_id=factory_id, principal=principal, db=db),
+            "create role": lambda db: rbac_routes.create_role(
+                factory_id=factory_id, payload=new_role, principal=principal, db=db),
+            "update role": lambda db: rbac_routes.update_role(
+                factory_id=factory_id, role_id=role_id,
+                payload=rbac_routes.RoleUpdate(name="Renombrado", reason="because"), principal=principal, db=db),
+            "put permissions": lambda db: rbac_routes.replace_role_permissions(
+                factory_id=factory_id, role_id=role_id,
+                payload=rbac_routes.RolePermissionsReplace(permission_codes=[], reason="because"),
+                principal=principal, db=db),
+            "delete role": lambda db: rbac_routes.delete_role(
+                factory_id=factory_id, role_id=role_id, reason="because", principal=principal, db=db),
+            "list memberships": lambda db: rbac_routes.read_memberships(factory_id=factory_id, principal=principal, db=db),
+            "change membership": lambda db: rbac_routes.change_membership_role(
+                factory_id=factory_id, membership_id=membership_id,
+                payload=rbac_routes.MembershipRoleChange(role_id=role_id, reason="because"),
+                principal=principal, db=db),
+        }
+
+    def test_rbac_endpoints_keep_the_404_and_403_policy(self) -> None:
+        ids = self.seed_rbac()
+        owner_only = [name for name in self.rbac_calls(ids, ids["owner_a"]) if name not in ("me", "catalog")]
+
+        # Not a member of the Factory (including an Owner of another Factory): 404,
+        # with the very same answer as for a Factory that does not exist.
+        for actor, factory in (("outsider", ids["factory"]), ("other_owner", ids["factory"]), ("owner_a", uuid4())):
+            for name, call in self.rbac_calls(ids, ids[actor], factory=factory).items():
+                with self.subTest(actor=actor, call=name):
+                    self.assertEqual(self.respond(call), (404, "Factory not found"))
+
+        # A member without the Owner role: 403 on administration, but may see their own rights.
+        for actor in ("supervisor", "decoy"):
+            calls = self.rbac_calls(ids, ids[actor])
+            for name in owner_only:
+                with self.subTest(actor=actor, call=name):
+                    self.assertEqual(self.respond(calls[name])[0], 403)
+            for name in ("me", "catalog"):
+                with self.subTest(actor=actor, call=name):
+                    self.assertEqual(self.respond(calls[name])[0], 200)
+
+        # An Owner reaching for another Factory's rows gets the same answer as for missing ones.
+        foreign = self.rbac_calls(ids, ids["owner_a"], role=uuid4(), membership=uuid4())
+        for name in ("update role", "put permissions", "delete role", "change membership"):
+            missing = self.respond(foreign[name])
+            self.assertEqual(missing[0], 404)
+            other_role, other_membership = ids["other_owner_role"], ids["other_owner_membership"]
+            real_but_foreign = self.rbac_calls(
+                ids, ids["owner_a"], role=other_role, membership=other_membership
+            )[name]
+            with self.subTest(call=name):
+                self.assertEqual(self.respond(real_but_foreign), missing)
+        move = self.rbac_calls(ids, ids["owner_a"], role=ids["other_owner_role"])["change membership"]
+        self.assertEqual(self.respond(move), (404, "Role not found"))
+
+    def test_rbac_owner_success_paths_and_errors_over_http_layer(self) -> None:
+        ids = self.seed_rbac()
+        calls = self.rbac_calls(ids, ids["owner_a"], membership=ids["decoy_membership"])
+        for name in ("me", "catalog", "list roles", "list memberships", "create role", "update role",
+                     "put permissions", "change membership"):
+            with self.subTest(call=name):
+                self.assertEqual(self.respond(calls[name])[0], 200)
+        # A duplicate name is a 409 and an unknown permission code a 422; neither is a 500.
+        duplicate = rbac_routes.RoleCreate(name="otro", permission_codes=[], reason="because")
+        unknown = rbac_routes.RoleCreate(name="Nueva", permission_codes=["nope"], reason="because")
+        for payload, expected in ((duplicate, 409), (unknown, 422)):
+            call = lambda db, payload=payload: rbac_routes.create_role(
+                factory_id=ids["factory"], payload=payload, principal=SimpleNamespace(user_id=ids["owner_a"]), db=db)
+            self.assertEqual(self.respond(call)[0], expected)
+        self.assertEqual(self.respond(calls["delete role"])[0], 409)  # the role still has a member
+
+    def add_keyed_owner(self, ids: dict[str, object]):
+        """Add a real Owner (by system_key) to seed_factory's Factory, whose own "Owner" role has none."""
+        keyed_user, keyed_role = uuid4(), uuid4()
+        with self.Session() as session:
+            session.add_all(
+                [
+                    User(id=keyed_user, email=f"{keyed_user}@example.test", password_hash="hash", status="ACTIVE"),
+                    Role(id=keyed_role, factory_id=ids["factory_id"], name="Titular", system_key="OWNER"),
+                ]
+            )
+            session.flush()
+            session.add(
+                Membership(user_id=keyed_user, factory_id=ids["factory_id"], role_id=keyed_role, status="ACTIVE")
+            )
+            session.commit()
+        return keyed_user
+
+    def test_lockout_notification_goes_to_the_owner_role_not_to_a_role_named_owner(self) -> None:
+        ids = self.seed_factory()  # its "Owner" role has no system_key
+        keyed_user = self.add_keyed_owner(ids)
+        now = datetime.now(timezone.utc)
+        for attempt in range(5):
+            with self.Session() as session:
+                authenticate_operator(
+                    session, factory_id=ids["factory_id"], operator_code="OP-1", pin="9999",
+                    terminal_credential=ids["terminal_credential"], now=now + timedelta(seconds=attempt),
+                )
+                session.commit()
+        with self.Session() as session:
+            recipients = set(
+                session.scalars(
+                    select(Notification.recipient_user_id).where(
+                        Notification.factory_id == ids["factory_id"],
+                        Notification.type == "OPERATOR_AUTH_LOCKOUT",
+                    )
+                )
+            )
+        self.assertEqual(recipients, {keyed_user})
 
 
 if __name__ == "__main__":

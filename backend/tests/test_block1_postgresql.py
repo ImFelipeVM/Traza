@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import time
 import unittest
 from contextlib import contextmanager
@@ -104,6 +105,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
         with Operations.context(MigrationContext.configure(self.connection)):
             load_revision("0001_initial_schema.py").upgrade()
             load_revision("0002_postgresql_triggers.py").upgrade()
+            load_revision("0003_rbac.py").upgrade()
 
     def _roll_back(self) -> None:
         if self.transaction.is_active:
@@ -131,7 +133,12 @@ class Block1PostgreSQLTests(unittest.TestCase):
             "WHERE n.nspname = :schema",
             schema=self.schema,
         )
-        self.assertEqual(installed, len(revision.FUNCTION_DDL))
+        # 0003 replaces the permission function and adds the RBAC guards.
+        names = {
+            re.search(r"FUNCTION (\w+)\(", ddl).group(1)
+            for ddl in revision.FUNCTION_DDL + load_revision("0003_rbac.py").FUNCTION_DDL
+        }
+        self.assertEqual(installed, len(names))
 
         with self.assertRaises(DBAPIError) as raised:
             with self.connection.begin_nested():
@@ -312,6 +319,7 @@ class Block1MembershipTimestampTests(unittest.TestCase):
             with Operations.context(MigrationContext.configure(connection)):
                 load_revision("0001_initial_schema.py").upgrade()
                 load_revision("0002_postgresql_triggers.py").upgrade()
+                load_revision("0003_rbac.py").upgrade()
 
     @contextmanager
     def transaction(self):
