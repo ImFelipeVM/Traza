@@ -4,6 +4,7 @@ Importing this package registers every approved table on ``Base.metadata``.
 """
 
 from app.models.audit import AuditLog
+from app.models.auth import AuthSession, OperatorSession
 from app.models.compensation import (
     CompensationAdjustment,
     CompensationRule,
@@ -20,6 +21,7 @@ from app.models.identity import (
     User,
 )
 from app.models.notifications import Notification
+from app.models.operator_auth import OperatorAuthThrottle
 from app.models.production import (
     Batch,
     BatchTemplate,
@@ -34,6 +36,7 @@ from app.models.production import (
 
 __all__ = [
     "AuditLog",
+    "AuthSession",
     "Batch",
     "BatchTemplate",
     "BatchVariant",
@@ -45,6 +48,8 @@ __all__ = [
     "Factory",
     "Membership",
     "Notification",
+    "OperatorAuthThrottle",
+    "OperatorSession",
     "Operation",
     "OperationNote",
     "OperationVariant",

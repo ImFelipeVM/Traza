@@ -6,14 +6,18 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     and_,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -49,14 +53,26 @@ class User(Base):
     notifications: Mapped[list[Notification]] = relationship(
         back_populates="recipient_user", foreign_keys="Notification.recipient_user_id"
     )
+    auth_sessions: Mapped[list["AuthSession"]] = relationship(back_populates="user")
 
 
 class Factory(Base):
     __tablename__ = "factories"
+    __table_args__ = (
+        CheckConstraint("btrim(timezone_name) <> ''", name="ck_factories_timezone_not_empty"),
+        CheckConstraint("operator_session_idle_seconds > 0", name="ck_factories_operator_session_idle_positive"),
+        CheckConstraint("jsonb_typeof(production_cut_cadence) = 'object'", name="ck_factories_cut_cadence_object"),
+        CheckConstraint("jsonb_typeof(payment_cadence) = 'object'", name="ck_factories_payment_cadence_object"),
+        Index("ix_factories_timezone_name", "timezone_name"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
+    timezone_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    production_cut_cadence: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    payment_cadence: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    operator_session_idle_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -86,6 +102,12 @@ class Factory(Base):
         back_populates="factory"
     )
     notifications: Mapped[list[Notification]] = relationship(back_populates="factory")
+    operator_sessions: Mapped[list["OperatorSession"]] = relationship(
+        back_populates="factory", foreign_keys="OperatorSession.factory_id"
+    )
+    operator_auth_throttles: Mapped[list["OperatorAuthThrottle"]] = relationship(
+        back_populates="factory", foreign_keys="OperatorAuthThrottle.factory_id"
+    )
 
 
 class Role(Base):
@@ -149,7 +171,7 @@ class Membership(Base):
     role_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default="now()"
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
 
     user: Mapped[User] = relationship(back_populates="memberships", foreign_keys=[user_id])
@@ -187,6 +209,7 @@ class RolePermission(Base):
 
 
 if TYPE_CHECKING:
+    from app.models.auth import AuthSession, OperatorSession
     from app.models.audit import AuditLog
     from app.models.compensation import (
         CompensationAdjustment,
@@ -195,6 +218,7 @@ if TYPE_CHECKING:
         Payment,
     )
     from app.models.notifications import Notification
+    from app.models.operator_auth import OperatorAuthThrottle
     from app.models.production import (
         Batch,
         BatchTemplate,

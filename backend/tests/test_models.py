@@ -1,6 +1,6 @@
 import unittest
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKeyConstraint, UniqueConstraint
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import create_mock_engine
 from sqlalchemy.orm import configure_mappers
@@ -8,14 +8,19 @@ from sqlalchemy.orm import configure_mappers
 from app.db.base import Base
 from app.models import (
     AuditLog,
+    AuthSession,
     Batch,
     BatchTemplate,
+    BatchVariant,
     CompensationAdjustment,
     CompensationStatement,
+    CompensationStatementItem,
     Contribution,
     Factory,
     Membership,
     Notification,
+    OperatorAuthThrottle,
+    OperatorSession,
     Operator,
     OperationVariant,
     Payment,
@@ -34,6 +39,8 @@ class ModelMetadataTests(unittest.TestCase):
             set(Base.metadata.tables),
             {
                 "users",
+                "auth_sessions",
+                "operator_sessions",
                 "factories",
                 "memberships",
                 "roles",
@@ -55,6 +62,7 @@ class ModelMetadataTests(unittest.TestCase):
                 "compensation_adjustments",
                 "payments",
                 "notifications",
+                "operator_auth_throttles",
             },
         )
 
@@ -67,7 +75,15 @@ class ModelMetadataTests(unittest.TestCase):
             CompensationStatement.adjustments.property.mapper.class_,
             CompensationAdjustment,
         )
+        self.assertEqual(
+            CompensationStatementItem.operator.property.mapper.class_, Operator
+        )
+        self.assertEqual(
+            CompensationAdjustment.contribution.property.mapper.class_, Contribution
+        )
         self.assertEqual(Payment.statement.property.mapper.class_, CompensationStatement)
+        self.assertEqual(AuthSession.user.property.mapper.class_, User)
+        self.assertEqual(OperatorSession.factory.property.mapper.class_, Factory)
 
     def test_postgresql_metadata_creation_compiles_without_database(self) -> None:
         statements: list[str] = []
@@ -78,8 +94,9 @@ class ModelMetadataTests(unittest.TestCase):
             ),
         )
         Base.metadata.create_all(engine)
-        self.assertEqual(len(statements), len(Base.metadata.tables))
+        self.assertGreater(len(statements), len(Base.metadata.tables))
         self.assertTrue(any('CREATE TABLE batches' in sql for sql in statements))
+        self.assertTrue(any("CREATE OR REPLACE FUNCTION traza_check_contribution_capacity" in sql for sql in statements))
 
 
 class ModelConstraintTests(unittest.TestCase):
@@ -107,6 +124,23 @@ class ModelConstraintTests(unittest.TestCase):
         ]
         self.assertTrue(any("ACTIVE" in check and "WITHDRAWN" in check for check in checks))
         self.assertIn("quantity > 0", checks)
+        self.assertIn("quantity <= 1000000", checks)
+
+    def test_production_quantities_use_bigint_and_statement_item_stays_positive(self) -> None:
+        quantity_columns = (
+            Batch.__table__.c.total_quantity,
+            BatchVariant.__table__.c.quantity,
+            OperationVariant.__table__.c.target_quantity,
+            Contribution.__table__.c.quantity,
+            CompensationStatementItem.__table__.c.quantity,
+        )
+        self.assertTrue(all(isinstance(column.type, BigInteger) for column in quantity_columns))
+        item_checks = [
+            str(constraint.sqltext)
+            for constraint in self.constraints(CompensationStatementItem)
+            if isinstance(constraint, CheckConstraint)
+        ]
+        self.assertIn("amount > 0", item_checks)
 
     def test_tenant_composite_foreign_keys_are_present(self) -> None:
         fks = [
@@ -175,6 +209,13 @@ class ModelConstraintTests(unittest.TestCase):
         self.assertNotIn("factory_id", Payment.__table__.c)
         self.assertNotIn("operator_id", Payment.__table__.c)
 
+    def test_factory_owns_its_independent_cut_and_payment_cadences(self) -> None:
+        self.assertIn("timezone_name", Factory.__table__.c)
+        self.assertIn("production_cut_cadence", Factory.__table__.c)
+        self.assertIn("payment_cadence", Factory.__table__.c)
+        self.assertIn("operator_session_idle_seconds", Factory.__table__.c)
+        self.assertNotIn("timezone_name", User.__table__.c)
+
     def test_statement_item_and_audit_history_constraints_exist(self) -> None:
         statement_uniques = [
             constraint
@@ -188,6 +229,18 @@ class ModelConstraintTests(unittest.TestCase):
                 for constraint in statement_uniques
             )
         )
+        item_fks = [
+            constraint
+            for constraint in self.constraints(CompensationStatementItem)
+            if isinstance(constraint, ForeignKeyConstraint)
+        ]
+        self.assertTrue(
+            any(
+                [element.parent.name for element in fk.elements]
+                == ["statement_id", "factory_id", "operator_id"]
+                for fk in item_fks
+            )
+        )
         self.assertIn("old_values", AuditLog.__table__.c)
         self.assertIn("new_values", AuditLog.__table__.c)
         self.assertIn("reason", AuditLog.__table__.c)
@@ -195,6 +248,17 @@ class ModelConstraintTests(unittest.TestCase):
         self.assertIn("recipient_user_id", Notification.__table__.c)
         self.assertIn("email", User.__table__.c)
         self.assertIn("factory_id", Membership.__table__.c)
+
+    def test_payments_allow_reversible_states_and_paid_at_only_for_completed(self) -> None:
+        checks = [
+            str(constraint.sqltext)
+            for constraint in self.constraints(Payment)
+            if isinstance(constraint, CheckConstraint)
+        ]
+        self.assertTrue(any("CANCELLED" in check for check in checks))
+        paid_at_check = next(check for check in checks if "paid_at" in check)
+        self.assertIn("COMPLETED", paid_at_check)
+        self.assertIn("CANCELLED", paid_at_check)
 
 
 if __name__ == "__main__":

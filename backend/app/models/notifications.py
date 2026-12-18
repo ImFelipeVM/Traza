@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKeyConstraint, String, Text, UniqueConstraint, text
+from sqlalchemy import DateTime, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -15,6 +15,7 @@ class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_notifications_id_factory"),
+        Index("ix_notifications_recipient_factory_created", "recipient_user_id", "factory_id", "created_at"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_notifications_factory", ondelete="RESTRICT"
         ),

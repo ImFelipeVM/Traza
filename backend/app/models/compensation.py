@@ -8,9 +8,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     CheckConstraint,
     CHAR,
+    BigInteger,
     DateTime,
     ForeignKeyConstraint,
-    Integer,
+    Index,
     Numeric,
     String,
     Text,
@@ -64,6 +65,9 @@ class CompensationStatement(Base):
     __tablename__ = "compensation_statements"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_compensation_statements_id_factory"),
+        UniqueConstraint(
+            "id", "factory_id", "operator_id", name="uq_compensation_statements_id_factory_operator"
+        ),
         UniqueConstraint(
             "factory_id",
             "operator_id",
@@ -152,9 +156,19 @@ class CompensationStatementItem(Base):
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
-            ["statement_id", "factory_id"],
-            ["compensation_statements.id", "compensation_statements.factory_id"],
-            name="fk_compensation_statement_items_statement_factory",
+            ["statement_id", "factory_id", "operator_id"],
+            [
+                "compensation_statements.id",
+                "compensation_statements.factory_id",
+                "compensation_statements.operator_id",
+            ],
+            name="fk_statement_items_statement_factory_operator",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["operator_id", "factory_id"],
+            ["operators.id", "operators.factory_id"],
+            name="fk_statement_items_operator_factory",
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
@@ -177,9 +191,11 @@ class CompensationStatementItem(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     statement_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    # Snapshot key: keeps the original statement Operator if Contribution is later corrected.
+    operator_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     contribution_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     applied_rate: Mapped[Decimal] = mapped_column(Numeric(asdecimal=True), nullable=False)
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(asdecimal=True), nullable=False)
     # Nullable because the approved source leaves currency selection unresolved.
     currency: Mapped[str | None] = mapped_column(CHAR(3), nullable=True)
@@ -187,6 +203,9 @@ class CompensationStatementItem(Base):
     factory: Mapped[Factory] = relationship(back_populates="statement_items")
     statement: Mapped[CompensationStatement] = relationship(
         back_populates="items", foreign_keys=[statement_id]
+    )
+    operator: Mapped[Operator] = relationship(
+        back_populates="statement_items", foreign_keys=[operator_id]
     )
     contribution: Mapped[Contribution] = relationship(
         back_populates="statement_item", foreign_keys=[contribution_id]
@@ -197,6 +216,7 @@ class CompensationAdjustment(Base):
     __tablename__ = "compensation_adjustments"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_compensation_adjustments_id_factory"),
+        Index("ix_compensation_adjustments_statement", "statement_id"),
         ForeignKeyConstraint(
             ["factory_id"],
             ["factories.id"],
@@ -216,6 +236,12 @@ class CompensationAdjustment(Base):
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
+            ["contribution_id", "factory_id"],
+            ["contributions.id", "contributions.factory_id"],
+            name="fk_compensation_adjustments_contribution_factory",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
             ["recorded_by_user_id"],
             ["users.id"],
             name="fk_compensation_adjustments_recorder_user",
@@ -232,6 +258,7 @@ class CompensationAdjustment(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     statement_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    contribution_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(asdecimal=True), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     recorded_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
@@ -242,6 +269,9 @@ class CompensationAdjustment(Base):
     factory: Mapped[Factory] = relationship(back_populates="compensation_adjustments")
     statement: Mapped[CompensationStatement] = relationship(
         back_populates="adjustments", foreign_keys=[statement_id]
+    )
+    contribution: Mapped[Contribution | None] = relationship(
+        back_populates="compensation_adjustments", foreign_keys=[contribution_id]
     )
     recorded_by_user: Mapped[User] = relationship(
         back_populates="recorded_adjustments", foreign_keys=[recorded_by_user_id]
@@ -264,9 +294,10 @@ class Payment(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("amount > 0", name="ck_payments_amount_positive"),
-        CheckConstraint("status IN ('PENDING', 'COMPLETED')", name="ck_payments_status"),
+        Index("ix_payments_statement_status", "statement_id", "status"),
+        CheckConstraint("status IN ('PENDING', 'COMPLETED', 'CANCELLED')", name="ck_payments_status"),
         CheckConstraint(
-            "(status = 'PENDING' AND paid_at IS NULL) OR "
+            "(status IN ('PENDING', 'CANCELLED') AND paid_at IS NULL) OR "
             "(status = 'COMPLETED' AND paid_at IS NOT NULL)",
             name="ck_payments_paid_at_matches_status",
         ),

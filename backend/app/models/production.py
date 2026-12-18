@@ -6,10 +6,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
+    BigInteger,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
-    Integer,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -49,6 +50,15 @@ class Operator(Base):
     compensation_statements: Mapped[list[CompensationStatement]] = relationship(
         back_populates="operator", foreign_keys="CompensationStatement.operator_id"
     )
+    statement_items: Mapped[list[CompensationStatementItem]] = relationship(
+        back_populates="operator", foreign_keys="CompensationStatementItem.operator_id"
+    )
+    operator_sessions: Mapped[list["OperatorSession"]] = relationship(
+        back_populates="operator", foreign_keys="OperatorSession.operator_id"
+    )
+    auth_throttles: Mapped[list["OperatorAuthThrottle"]] = relationship(
+        back_populates="operator", foreign_keys="OperatorAuthThrottle.operator_id"
+    )
 
 
 class Terminal(Base):
@@ -73,6 +83,9 @@ class Terminal(Base):
     factory: Mapped[Factory] = relationship(back_populates="terminals")
     contributions: Mapped[list[Contribution]] = relationship(
         back_populates="terminal", foreign_keys="Contribution.terminal_id"
+    )
+    operator_sessions: Mapped[list["OperatorSession"]] = relationship(
+        back_populates="terminal", foreign_keys="OperatorSession.terminal_id"
     )
 
 
@@ -132,7 +145,7 @@ class Batch(Base):
     reference_code: Mapped[str] = mapped_column(String, nullable=False)
     product_name: Mapped[str] = mapped_column(String, nullable=False)
     customer_name: Mapped[str] = mapped_column(String, nullable=False)
-    total_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     created_by: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
@@ -170,6 +183,7 @@ class BatchVariant(Base):
             name="fk_batch_variants_batch_factory",
             ondelete="RESTRICT",
         ),
+        Index("ix_batch_variants_batch", "batch_id"),
         CheckConstraint("quantity > 0", name="ck_batch_variants_quantity_positive"),
     )
 
@@ -178,7 +192,7 @@ class BatchVariant(Base):
     batch_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
     attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     factory: Mapped[Factory] = relationship(back_populates="batch_variants")
     batch: Mapped[Batch] = relationship(back_populates="variants", foreign_keys=[batch_id])
@@ -191,6 +205,7 @@ class Operation(Base):
     __tablename__ = "operations"
     __table_args__ = (
         UniqueConstraint("id", "batch_id", "factory_id", name="uq_operations_id_batch_factory"),
+        UniqueConstraint("id", "factory_id", name="uq_operations_id_factory"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_operations_factory", ondelete="RESTRICT"
         ),
@@ -276,7 +291,7 @@ class OperationVariant(Base):
     batch_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     operation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     batch_variant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    target_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -330,7 +345,9 @@ class Contribution(Base):
             name="fk_contributions_terminal_factory",
             ondelete="RESTRICT",
         ),
+        Index("ix_contributions_variant_status", "operation_variant_id", "status"),
         CheckConstraint("quantity > 0", name="ck_contributions_quantity_positive"),
+        CheckConstraint("quantity <= 1000000", name="ck_contributions_quantity_max"),
         CheckConstraint(
             "status IN ('ACTIVE', 'WITHDRAWN')", name="ck_contributions_status"
         ),
@@ -341,7 +358,7 @@ class Contribution(Base):
     operation_variant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     operator_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     terminal_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     registered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -357,6 +374,10 @@ class Contribution(Base):
         back_populates="contribution",
         uselist=False,
         foreign_keys="CompensationStatementItem.contribution_id",
+    )
+    compensation_adjustments: Mapped[list[CompensationAdjustment]] = relationship(
+        back_populates="contribution",
+        foreign_keys="CompensationAdjustment.contribution_id",
     )
 
 
@@ -403,5 +424,12 @@ class OperationNote(Base):
 
 if TYPE_CHECKING:
     from app.models.audit import AuditLog
-    from app.models.compensation import CompensationRule, CompensationStatement, CompensationStatementItem
+    from app.models.compensation import (
+        CompensationAdjustment,
+        CompensationRule,
+        CompensationStatement,
+        CompensationStatementItem,
+    )
     from app.models.identity import Factory, User
+    from app.models.auth import OperatorSession
+    from app.models.operator_auth import OperatorAuthThrottle

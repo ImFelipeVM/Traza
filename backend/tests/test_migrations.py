@@ -1,0 +1,151 @@
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from psycopg._queries import PostgresQuery
+from psycopg.adapt import Transformer
+from sqlalchemy import UniqueConstraint
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
+
+from app.db.base import Base
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+VERSIONS = BACKEND_ROOT / "migrations" / "versions"
+
+
+def load_revision(filename: str):
+    path = VERSIONS / filename
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load Alembic revision {filename}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def column_ddl(create_table: str, column: str) -> str:
+    """Return the definition line of one column inside a CREATE TABLE statement."""
+    for line in create_table.splitlines():
+        if line.strip().startswith(f"{column} "):
+            return line.strip().rstrip(",")
+    raise AssertionError(f"column {column} not found")
+
+
+def model_column_ddl(table: str, column: str) -> str:
+    ddl = CreateTable(Base.metadata.tables[table]).compile(dialect=postgresql.dialect())
+    return column_ddl(str(ddl), column)
+
+
+def initial_column_ddl(table: str, column: str) -> str:
+    initial = load_revision("0001_initial_schema.py")
+    statement = next(
+        ddl for ddl in initial.TABLE_DDL if ddl.lstrip().startswith(f"CREATE TABLE {table} (")
+    )
+    return column_ddl(statement, column)
+
+
+class MigrationStructureTests(unittest.TestCase):
+    def test_initial_revision_covers_metadata_and_refuses_existing_schema(self) -> None:
+        initial = load_revision("0001_initial_schema.py")
+        source = (VERSIONS / "0001_initial_schema.py").read_text(encoding="utf-8")
+
+        self.assertEqual(set(initial.TABLE_NAMES), set(Base.metadata.tables))
+        self.assertEqual(
+            {entry[1] for entry in initial.PERMISSION_CATALOG},
+            {
+                "payments.manage",
+                "contributions.correct",
+                "compensation.adjust",
+                "factory.settings.manage",
+                "operations.manage",
+            },
+        )
+        self.assertEqual(
+            sum(statement.lstrip().startswith("CREATE TABLE") for statement in initial.TABLE_DDL),
+            len(initial.TABLE_NAMES),
+        )
+        self.assertFalse(any("CREATE TRIGGER" in statement for statement in initial.TABLE_DDL))
+        self.assertFalse(any("DROP TABLE" in statement for statement in initial.TABLE_DDL))
+        self.assertIn("Refusing initial schema migration", source)
+
+    def test_trigger_revision_is_separate_and_explicit(self) -> None:
+        triggers = load_revision("0002_postgresql_triggers.py")
+
+        self.assertEqual(triggers.down_revision, "0001_initial_schema")
+        self.assertTrue(triggers.FUNCTION_DDL)
+        self.assertTrue(triggers.TRIGGER_DDL)
+        self.assertFalse(
+            any("%%" in ddl for ddl in triggers.FUNCTION_DDL),
+            "Raw exec_driver_sql migration must use PostgreSQL's single-% RAISE placeholders",
+        )
+        self.assertTrue(any("CREATE TRIGGER traza_01_contribution_operation_open" in ddl for ddl in triggers.TRIGGER_DDL))
+        self.assertTrue(any("CREATE TRIGGER traza_payment_audit" in ddl for ddl in triggers.TRIGGER_DDL))
+        self.assertFalse(any("DROP TABLE" in ddl for ddl in triggers.FUNCTION_DDL + triggers.TRIGGER_DDL))
+
+    def test_trigger_upgrade_statements_are_accepted_by_psycopg(self) -> None:
+        """H-01: without no_parameters, psycopg parses every % in the raw SQL."""
+        triggers = load_revision("0002_postgresql_triggers.py")
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+
+        with patch.object(triggers, "op") as op, patch.object(triggers, "sa") as sa:
+            op.get_bind.return_value = bind
+            sa.inspect.return_value.get_table_names.return_value = list(triggers.REQUIRED_TABLES)
+            triggers.upgrade()
+
+        calls = bind.exec_driver_sql.call_args_list
+        self.assertEqual(
+            [call.args[0] for call in calls],
+            list(triggers.FUNCTION_DDL + triggers.TRIGGER_DDL),
+        )
+        for call in calls:
+            statement = call.args[0]
+            if call.kwargs.get("execution_options", {}).get("no_parameters"):
+                continue
+            # SQLAlchemy otherwise passes {} to psycopg, which parses placeholders.
+            with self.subTest(statement=" ".join(statement.split())[:90]):
+                PostgresQuery(Transformer()).convert(statement, {})
+
+    def test_audit_log_id_is_generated_by_the_database(self) -> None:
+        """H-02: trigger inserts omit id, so the column needs a server default."""
+        expected = "id UUID DEFAULT gen_random_uuid() NOT NULL"
+
+        self.assertEqual(model_column_ddl("audit_logs", "id"), expected)
+        self.assertEqual(initial_column_ddl("audit_logs", "id"), expected)
+
+    def test_membership_created_at_is_evaluated_per_insert(self) -> None:
+        """H-08: DEFAULT 'now()' is frozen at table creation; now() is not."""
+        expected = "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL"
+
+        self.assertEqual(model_column_ddl("memberships", "created_at"), expected)
+        self.assertEqual(initial_column_ddl("memberships", "created_at"), expected)
+
+    def test_every_foreign_key_targets_a_unique_key(self) -> None:
+        """PostgreSQL rejects CREATE TABLE when the referenced columns are not unique."""
+        missing = []
+        for table in Base.metadata.tables.values():
+            for foreign_key in table.foreign_key_constraints:
+                target = foreign_key.elements[0].column.table
+                referenced = {element.column.name for element in foreign_key.elements}
+                keys = [{column.name for column in target.primary_key}]
+                keys += [
+                    {column.name for column in constraint.columns}
+                    for constraint in target.constraints
+                    if isinstance(constraint, UniqueConstraint)
+                ]
+                if referenced not in keys:
+                    missing.append(foreign_key.name)
+
+        self.assertEqual(sorted(missing), [])
+        initial = load_revision("0001_initial_schema.py")
+        operations = next(
+            ddl for ddl in initial.TABLE_DDL if ddl.lstrip().startswith("CREATE TABLE operations (")
+        )
+        self.assertIn("CONSTRAINT uq_operations_id_factory UNIQUE (id, factory_id)", operations)
+
+
+if __name__ == "__main__":
+    unittest.main()
