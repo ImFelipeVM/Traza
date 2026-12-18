@@ -106,6 +106,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
             load_revision("0001_initial_schema.py").upgrade()
             load_revision("0002_postgresql_triggers.py").upgrade()
             load_revision("0003_rbac.py").upgrade()
+            load_revision("0004_lifecycle.py").upgrade()
 
     def _roll_back(self) -> None:
         if self.transaction.is_active:
@@ -133,10 +134,12 @@ class Block1PostgreSQLTests(unittest.TestCase):
             "WHERE n.nspname = :schema",
             schema=self.schema,
         )
-        # 0003 replaces the permission function and adds the RBAC guards.
+        # 0003 replaces the permission function and adds RBAC guards; 0004 adds lifecycle guards.
         names = {
             re.search(r"FUNCTION (\w+)\(", ddl).group(1)
-            for ddl in revision.FUNCTION_DDL + load_revision("0003_rbac.py").FUNCTION_DDL
+            for ddl in revision.FUNCTION_DDL
+            + load_revision("0003_rbac.py").FUNCTION_DDL
+            + load_revision("0004_lifecycle.py").FUNCTION_DDL
         }
         self.assertEqual(installed, len(names))
 
@@ -177,7 +180,8 @@ class Block1PostgreSQLTests(unittest.TestCase):
         add(Membership(user_id=ids["user"], factory_id=ids["factory"], role_id=ids["role"],
                        status="ACTIVE"))
         add(*[RolePermission(role_id=ids["role"], permission_id=permission.id)
-              for permission in session.scalars(select(Permission))])
+              for permission in session.scalars(
+                  select(Permission).where(Permission.owner_exclusive.is_(False)))])
         add(Operator(id=ids["operator"], factory_id=ids["factory"], operator_code="OP-1",
                      name="O", pin_hash="x", status="ACTIVE"),
             Terminal(id=ids["terminal"], factory_id=ids["factory"], name="T", status="ACTIVE",
@@ -320,6 +324,7 @@ class Block1MembershipTimestampTests(unittest.TestCase):
                 load_revision("0001_initial_schema.py").upgrade()
                 load_revision("0002_postgresql_triggers.py").upgrade()
                 load_revision("0003_rbac.py").upgrade()
+                load_revision("0004_lifecycle.py").upgrade()
 
     @contextmanager
     def transaction(self):

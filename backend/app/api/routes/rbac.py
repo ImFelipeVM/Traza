@@ -85,7 +85,7 @@ def read_permission_catalog(
     factory_id: UUID,
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     try:
         return rbac.list_permission_catalog(db, actor_user_id=principal.user_id, factory_id=factory_id)
     except _EXPECTED as exc:

@@ -4,6 +4,7 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.adjustments import router as adjustments_router
 from app.api.routes.factory_settings import router as factory_settings_router
 from app.api.routes.health import router as health_router
+from app.api.routes.lifecycle import router as lifecycle_router
 from app.api.routes.notifications import router as notifications_router
 from app.api.routes.operator_production import router as operator_production_router
 from app.api.routes.payments import router as payments_router
@@ -18,6 +19,7 @@ app.include_router(payments_router)
 app.include_router(notifications_router)
 app.include_router(operator_production_router)
 app.include_router(rbac_router)
+app.include_router(lifecycle_router)
 
 @app.get("/")
 def read_root():

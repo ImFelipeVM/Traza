@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -188,7 +189,15 @@ class RbacMigrationTests(unittest.TestCase):
             return " ".join(sql.replace("%%", "%").split())
 
         registered = {normal(sql) for sql in integrity._FUNCTIONS + integrity._TRIGGERS}
-        for statement in self.rbac.FUNCTION_DDL + self.rbac.TRIGGER_DDL:
+        replaced_later = {
+            re.search(r"FUNCTION (\w+)\(", ddl).group(1)
+            for ddl in load_revision("0004_lifecycle.py").FUNCTION_DDL
+        }
+        current = [
+            ddl for ddl in self.rbac.FUNCTION_DDL
+            if re.search(r"FUNCTION (\w+)\(", ddl).group(1) not in replaced_later
+        ]
+        for statement in current + list(self.rbac.TRIGGER_DDL):
             with self.subTest(statement=normal(statement)[:80]):
                 self.assertIn(normal(statement), registered)
 
@@ -201,6 +210,96 @@ class RbacMigrationTests(unittest.TestCase):
         migration_sql = " ".join(self.rbac.SCHEMA_DDL)
         for name in ("ck_roles_system_key", "ck_roles_name_not_blank", "uq_roles_factory_owner", "uq_roles_factory_lower_name"):
             self.assertIn(name, migration_sql)
+
+
+class LifecycleMigrationTests(unittest.TestCase):
+    """0004 is incremental too: 0001 to 0003 are never edited for the lifecycle."""
+
+    def setUp(self) -> None:
+        self.lifecycle = load_revision("0004_lifecycle.py")
+
+    def all_statements(self):
+        m = self.lifecycle
+        return tuple(m.SCHEMA_DDL + m.PERMISSION_DDL + m.OWNER_EXCLUSIVE_DDL + m.FUNCTION_DDL + m.TRIGGER_DDL)
+
+    def test_revision_is_chained_after_rbac(self) -> None:
+        self.assertEqual((self.lifecycle.revision, self.lifecycle.down_revision), ("0004_lifecycle", "0003_rbac"))
+
+    def test_earlier_revisions_do_not_mention_the_lifecycle(self) -> None:
+        for name in ("0001_initial_schema.py", "0002_postgresql_triggers.py", "0003_rbac.py"):
+            text = (VERSIONS / name).read_text(encoding="utf-8")
+            for word in ("owner_exclusive", "traza_000_factory_active", "operators.manage"):
+                self.assertNotIn(word, text, name)
+
+    def test_statements_are_safe_for_raw_execution(self) -> None:
+        self.assertFalse(any("%%" in ddl for ddl in self.all_statements()))
+        self.assertFalse(any("DROP TABLE" in ddl for ddl in self.all_statements()))
+
+    def test_upgrade_runs_every_statement_without_parameter_parsing(self) -> None:
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        with patch.object(self.lifecycle, "op") as op, patch.object(self.lifecycle, "sa") as sa:
+            op.get_bind.return_value = bind
+            sa.inspect.return_value.get_table_names.return_value = list(self.lifecycle.REQUIRED_TABLES)
+            self.lifecycle.upgrade()
+        calls = bind.exec_driver_sql.call_args_list
+        self.assertEqual([call.args[0] for call in calls], list(self.all_statements()))
+        self.assertTrue(all(call.kwargs["execution_options"] == {"no_parameters": True} for call in calls))
+
+    def test_roles_manage_is_created_owner_exclusive_in_the_admin_category(self) -> None:
+        sql = " ".join(self.lifecycle.PERMISSION_DDL + self.lifecycle.OWNER_EXCLUSIVE_DDL)
+        for code in ("roles.manage", "operators.manage", "terminals.manage", "memberships.manage"):
+            self.assertIn(code, sql)
+        self.assertIn("'ADMIN'", sql)
+        self.assertIn("owner_exclusive = true WHERE code = 'roles.manage'", sql)
+
+    def test_barrier_tables_match_the_metadata(self) -> None:
+        from app.db.postgresql_integrity import _factory_barrier_statements
+
+        in_migration = {
+            re.search(r"ON (\w+) FOR EACH ROW", ddl).group(1)
+            for ddl in self.lifecycle.TRIGGER_DDL if "traza_000_factory_active BEFORE" in ddl
+        }
+        in_metadata = {
+            re.search(r"ON (\w+) FOR", sql).group(1)
+            for sql in _factory_barrier_statements(Base.metadata) if sql.startswith("CREATE TRIGGER")
+        }
+        self.assertEqual(in_migration, in_metadata)
+        self.assertEqual(in_migration, set(self.lifecycle.FACTORY_SCOPED_TABLES))
+        self.assertTrue({"factories", "audit_logs", "users", "permissions"}.isdisjoint(in_migration))
+
+    def test_a_future_table_with_factory_id_gets_the_barrier_automatically(self) -> None:
+        from sqlalchemy import Column, MetaData, String, Table, Uuid
+        from app.db.postgresql_integrity import _factory_barrier_statements
+
+        metadata = MetaData()
+        Table("future_things", metadata, Column("id", Uuid, primary_key=True), Column("factory_id", Uuid))
+        Table("global_things", metadata, Column("id", Uuid, primary_key=True), Column("name", String))
+        Table("factories", metadata, Column("id", Uuid, primary_key=True))
+        statements = " ".join(_factory_barrier_statements(metadata))
+        self.assertIn("ON future_things", statements)
+        self.assertNotIn("global_things", statements)
+        self.assertNotIn("ON factories", statements)
+
+    def test_metadata_installs_the_same_functions_as_the_migration(self) -> None:
+        from app.db import postgresql_integrity as integrity
+
+        def normal(sql: str) -> str:
+            return " ".join(sql.replace("%%", "%").split())
+
+        registered = {normal(sql) for sql in integrity._FUNCTIONS + integrity._TRIGGERS}
+        static = [d for d in self.lifecycle.FUNCTION_DDL] + [
+            d for d in self.lifecycle.TRIGGER_DDL if "traza_000_factory_active" not in d
+        ]
+        for statement in static:
+            with self.subTest(statement=normal(statement)[:80]):
+                self.assertIn(normal(statement), registered)
+
+    def test_permission_model_carries_the_new_columns(self) -> None:
+        permissions = Base.metadata.tables["permissions"]
+        self.assertIn("category", permissions.c)
+        self.assertIn("owner_exclusive", permissions.c)
+        self.assertIn("owner_exclusive", " ".join(self.lifecycle.SCHEMA_DDL))
 
 
 if __name__ == "__main__":

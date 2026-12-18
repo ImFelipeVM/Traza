@@ -2,6 +2,7 @@
 
 from fastapi import Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -31,9 +32,22 @@ def get_operator_principal(
 ) -> OperatorPrincipal:
     if credentials is None or credentials.scheme.lower() != "bearer" or terminal_credential is None:
         raise HTTPException(status_code=401, detail="Operator authentication required")
-    principal = load_and_touch_operator_session(
-        db, token=credentials.credentials, terminal_credential=terminal_credential
-    )
+    try:
+        principal = load_and_touch_operator_session(
+            db, token=credentials.credentials, terminal_credential=terminal_credential
+        )
+    except DBAPIError as error:
+        # The Factory was deactivated between the checks and the session refresh.
+        diag = getattr(error.orig, "diag", None)
+        if (
+            getattr(error.orig, "sqlstate", None) == "55000"
+            and getattr(diag, "source_function", None) == "exec_stmt_raise"
+        ):
+            db.rollback()
+            raise HTTPException(
+                status_code=401, detail="Invalid or expired Operator session"
+            ) from error
+        raise
     if principal is None:
         raise HTTPException(status_code=401, detail="Invalid or expired Operator session")
     # Keep the OperatorSession row lock until the contribution route commits or

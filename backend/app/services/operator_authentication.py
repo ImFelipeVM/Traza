@@ -180,6 +180,11 @@ def authenticate_operator(
     current_time = now or datetime.now(timezone.utc)
     if len(terminal_credential) != 43 or not terminal_credential.isascii():
         return OperatorAuthenticationResult(None, None, False)
+    factory_status = session.scalar(select(Factory.status).where(Factory.id == factory_id))
+    if factory_status != "ACTIVE":
+        # Same cost and answer as a wrong PIN, but nothing is written or counted.
+        verify_operator_pin(pin if _PIN_PATTERN.fullmatch(pin) else "0000", _DUMMY_PIN_HASH)
+        return OperatorAuthenticationResult(None, None, False)
     terminal = session.scalar(
         select(Terminal).where(
             Terminal.factory_id == factory_id,

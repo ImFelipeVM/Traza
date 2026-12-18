@@ -75,7 +75,7 @@ class OperatorAuthenticationTests(unittest.TestCase):
             locked_until=now + timedelta(minutes=1), operator_id=operator.id
         )
         database = Mock()
-        database.scalar.side_effect = [terminal, operator, throttle]
+        database.scalar.side_effect = ["ACTIVE", terminal, operator, throttle]
 
         with patch("app.services.operator_authentication.verify_operator_pin") as verify:
             result = authenticate_operator(
@@ -90,6 +90,25 @@ class OperatorAuthenticationTests(unittest.TestCase):
         self.assertTrue(result.locked)
         self.assertIsNone(result.operator)
         verify.assert_called_once_with("1234", _DUMMY_PIN_HASH)
+
+    def test_inactive_factory_gets_the_generic_answer_without_touching_attempts(self) -> None:
+        database = Mock()
+        database.scalar.side_effect = ["INACTIVE"]
+        with patch("app.services.operator_authentication.verify_operator_pin") as verify:
+            result = authenticate_operator(
+                database,
+                factory_id=uuid4(),
+                operator_code="0123",
+                pin="1234",
+                terminal_credential="t" * 43,
+                now=datetime(2026, 12, 15, tzinfo=timezone.utc),
+            )
+        self.assertIsNone(result.operator)
+        self.assertFalse(result.locked)
+        self.assertFalse(result.newly_locked)
+        verify.assert_called_once_with("1234", _DUMMY_PIN_HASH)
+        database.add.assert_not_called()
+        self.assertEqual(database.scalar.call_count, 1)
 
     def test_operator_dependency_keeps_session_transaction_open_for_single_use(self) -> None:
         credentials = SimpleNamespace(scheme="Bearer", credentials="o" * 43)

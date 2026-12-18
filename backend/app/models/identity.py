@@ -153,6 +153,14 @@ class Permission(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     code: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    # Groups the catalog in the UI; administrative permissions use "ADMIN".
+    category: Mapped[str] = mapped_column(
+        String, nullable=False, default="GENERAL", server_default=text("'GENERAL'")
+    )
+    # Never assignable to a role other than Owner (the Owner holds it implicitly).
+    owner_exclusive: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default=text("false")
+    )
 
     role_permissions: Mapped[list[RolePermission]] = relationship(back_populates="permission")
 

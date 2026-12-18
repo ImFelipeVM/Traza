@@ -117,6 +117,9 @@ def _codes_to_permissions(session: Session, codes: list[str]) -> dict[str, Permi
     unknown = sorted(wanted - found.keys())
     if unknown:
         raise ValueError(f"Unknown permission codes: {', '.join(unknown)}")
+    exclusive = sorted(code for code, permission in found.items() if permission.owner_exclusive)
+    if exclusive:
+        raise ValueError(f"Permissions exclusive to the Owner: {', '.join(exclusive)}")
     return found
 
 
@@ -184,11 +187,18 @@ def get_effective_permissions(
 
 def list_permission_catalog(
     session: Session, *, actor_user_id: UUID, factory_id: UUID
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     _require_member(session, actor_user_id, factory_id)
     return [
-        {"code": permission.code, "description": permission.description}
-        for permission in session.scalars(select(Permission).order_by(Permission.code))
+        {
+            "code": permission.code,
+            "description": permission.description,
+            "category": permission.category,
+            "owner_exclusive": permission.owner_exclusive,
+        }
+        for permission in session.scalars(
+            select(Permission).order_by(Permission.category, Permission.code)
+        )
     ]
 
 
@@ -278,8 +288,7 @@ def update_role(
     cleaned = _clean_name(name) if name is not None else None
     _begin_change(session, actor_user_id=actor_user_id, factory_id=factory_id, reason=reason)
     role = _load_role(session, factory_id, role_id, lock=True)
-    if role.system_key == OWNER_KEY:
-        raise ConflictError("The Owner role cannot be modified")
+    # The Owner role may be renamed or described; its system_key never changes.
     if cleaned is not None and cleaned.lower() != role.name.lower():
         if _name_taken(session, factory_id, cleaned, except_role=role.id):
             raise ConflictError("A role with that name already exists")

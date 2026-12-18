@@ -21,7 +21,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from dotenv import dotenv_values
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, close_all_sessions, sessionmaker
 from app.api.dependencies import get_operator_principal
 from app.api.routes import adjustments as adjustment_routes
 from app.api.routes import factory_settings as settings_routes
+from app.api.routes import lifecycle as lifecycle_routes
 from app.api.routes import notifications as notification_routes
 from app.api.routes import payments as payment_routes
 from app.api.routes import rbac as rbac_routes
@@ -65,9 +66,11 @@ from app.services.compensation import (
     register_payment,
     transition_payment_status,
 )
-from app.services.authentication import digest_session_token
+from app.services.authentication import authenticate_user, digest_session_token, hash_password
+from app.services.rbac import ConflictError
 from app.services import cadence as cadence_service
 from app.services import compensation as compensation_service
+from app.services import lifecycle as lifecycle_service
 from app.services import rbac as rbac_service
 from app.services.authorization import require_factory_permission
 from app.services.cadence import factory_period_for_date, set_factory_cadences
@@ -322,6 +325,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
 
     def test_operator_and_terminal_deactivation_wait_for_contribution_registration(self) -> None:
         ids = self.seed_factory()
+        admin_user = self.add_keyed_owner(ids)
         producer = self.Session()
         register_contribution(
             producer,
@@ -340,6 +344,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
             session = self.Session()
             try:
                 started.wait(timeout=5)
+                set_audit_context(session, actor_user_id=admin_user, reason="test change")
                 row = session.get(model, row_id)
                 row.status = "INACTIVE"
                 session.commit()
@@ -1274,6 +1279,10 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
             ),
             "factory deactivated": (Factory, "factory_id", {"status": "INACTIVE"}),
         }[change]
+        # Lifecycle changes need an audited actor with the right to make them.
+        if "keyed_owner" not in ids:
+            ids["keyed_owner"] = self.add_keyed_owner(ids)
+        set_audit_context(session, actor_user_id=ids["keyed_owner"], reason="test change")
         session.execute(update(model).where(model.id == ids[key]).values(**values))
 
     def production_state(self, ids: dict[str, object]) -> tuple[int, bool]:
@@ -1290,6 +1299,11 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 )
             )
         return int(total), revoked_at is not None
+
+    @staticmethod
+    def revokes_sessions(change: str) -> bool:
+        """PostgreSQL revokes the Operator sessions itself for every change except the Factory's."""
+        return change != "factory deactivated"
 
     def fresh_schema(self) -> None:
         self.tearDown()
@@ -1325,11 +1339,14 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 token = self.open_operator_session(ids)
                 with self.request_session() as db:
                     principal = self.authenticate_request(db, ids, token)
+                    # The change must wait for an in-flight request (another test covers
+                    # that), so end this request's transaction before changing the identity.
+                    db.commit()
                     with self.Session() as admin:
                         self.change_identity(admin, ids, change)
                         admin.commit()
                     self.assertEqual(self.post_contribution(db, ids, principal), 401)
-                self.assertEqual(self.production_state(ids), (0, False))
+                self.assertEqual(self.production_state(ids), (0, self.revokes_sessions(change)))
 
     def test_contribution_waits_for_an_uncommitted_identity_change_and_rejects_it(self) -> None:
         for change in self.IDENTITY_CHANGES:
@@ -1340,7 +1357,11 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
 
                 # Authentication still sees the old, committed identity.
                 def contribute_on(session: Session) -> int:
-                    principal = self.authenticate_request(session, ids, token)
+                    try:
+                        principal = self.authenticate_request(session, ids, token)
+                    except HTTPException as error:
+                        # The session was revoked, or the Factory went inactive mid-request.
+                        return error.status_code
                     return self.post_contribution(session, ids, principal)
 
                 with self.Session() as admin:
@@ -1349,7 +1370,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
 
                 self.assertTrue(waited, "the contribution did not wait for the change")
                 self.assertEqual(status, 401)
-                self.assertEqual(self.production_state(ids), (0, False))
+                self.assertEqual(self.production_state(ids), (0, self.revokes_sessions(change)))
 
     def test_identity_change_waits_for_an_open_contribution(self) -> None:
         for change in self.IDENTITY_CHANGES:
@@ -1718,12 +1739,13 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         ids = self.seed_rbac()
         owner = dict(actor_user_id=ids["owner_a"], factory_id=ids["factory"])
         with self.request_session() as session:
-            with self.assertRaises(rbac_service.ConflictError):
-                rbac_service.update_role(
-                    session, role_id=ids["owner_role"], name="Boss", description=None,
-                    description_given=False, reason="r", **owner,
-                )
-            session.rollback()
+            # The visible name can be customized; the identity (system_key) cannot.
+            renamed = rbac_service.update_role(
+                session, role_id=ids["owner_role"], name="Propietario", description="La dirección",
+                description_given=True, reason="r", **owner,
+            )
+            self.assertEqual((renamed.name, renamed.system_key), ("Propietario", "OWNER"))
+            session.commit()
             with self.assertRaises(rbac_service.ConflictError):
                 rbac_service.delete_role(session, role_id=ids["owner_role"], reason="r", **owner)
             session.rollback()
@@ -1735,7 +1757,6 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
 
         # The same rules hold in PostgreSQL for anyone who bypasses the service.
         for sql, state in (
-            ("UPDATE roles SET name = 'Boss' WHERE id = :role", "55000"),
             ("DELETE FROM roles WHERE id = :role", "55000"),
             ("UPDATE roles SET system_key = NULL WHERE id = :role", "55000"),
             (
@@ -2105,6 +2126,759 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 )
             )
         self.assertEqual(recipients, {keyed_user})
+
+    # --- Block 6: deactivation, reactivation and the Factory write barrier ----
+
+    LIFECYCLE_PERMISSIONS = (
+        ("operators.manage", "ADMIN", False),
+        ("terminals.manage", "ADMIN", False),
+        ("memberships.manage", "ADMIN", False),
+        ("roles.manage", "ADMIN", True),
+    )
+
+    def seed_lifecycle(self) -> dict[str, object]:
+        """seed_factory plus two Owners, a delegate, plain members and a second Factory."""
+        ids = self.seed_factory()
+        names = ("owner", "owner2", "delegate", "nobody", "member", "outsider", "other_owner")
+        people = {name: uuid4() for name in names}
+        roles = {name: uuid4() for name in ("owner", "delegate", "viewer", "other_owner")}
+        other_factory = uuid4()
+        foreign = {"operator": uuid4(), "terminal": uuid4()}
+        with self.Session() as session:
+            permissions = {
+                code: Permission(
+                    id=uuid4(), code=code, description=code, category=category,
+                    owner_exclusive=exclusive,
+                )
+                for code, category, exclusive in self.LIFECYCLE_PERMISSIONS
+            }
+            session.add_all(
+                [
+                    Factory(id=other_factory, name="Factory B", status="ACTIVE", **FACTORY_CADENCE),
+                    *permissions.values(),
+                    *[
+                        User(id=user_id, email=f"{user_id}@example.test",
+                             password_hash=hash_password("secret-pass"), status="ACTIVE")
+                        for user_id in people.values()
+                    ],
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    Role(id=roles["owner"], factory_id=ids["factory_id"], name="Titular", system_key="OWNER"),
+                    Role(id=roles["delegate"], factory_id=ids["factory_id"], name="Delegado"),
+                    Role(id=roles["viewer"], factory_id=ids["factory_id"], name="Consulta"),
+                    Role(id=roles["other_owner"], factory_id=other_factory, name="Titular", system_key="OWNER"),
+                ]
+            )
+            session.flush()
+            session.add_all(
+                RolePermission(role_id=roles["delegate"], permission_id=permissions[code].id)
+                for code in ("operators.manage", "terminals.manage", "memberships.manage")
+            )
+            for key, name, factory_id, role in (
+                ("m_owner", "owner", ids["factory_id"], "owner"),
+                ("m_owner2", "owner2", ids["factory_id"], "owner"),
+                ("m_delegate", "delegate", ids["factory_id"], "delegate"),
+                ("m_nobody", "nobody", ids["factory_id"], "viewer"),
+                ("m_member", "member", ids["factory_id"], "viewer"),
+                ("m_other_owner_b", "other_owner", other_factory, "other_owner"),
+                ("m_other_owner_a", "other_owner", ids["factory_id"], "viewer"),
+            ):
+                ids[key] = uuid4()
+                session.add(
+                    Membership(id=ids[key], user_id=people[name], factory_id=factory_id,
+                               role_id=roles[role], status="ACTIVE")
+                )
+            session.flush()
+            session.add_all(
+                [
+                    Operator(id=foreign["operator"], factory_id=other_factory, operator_code="OP-B",
+                             name="B", pin_hash=hash_operator_pin("4321"), status="ACTIVE"),
+                    Terminal(id=foreign["terminal"], factory_id=other_factory, name="T-B",
+                             status="ACTIVE", credential_hash=issue_terminal_credential()[1]),
+                ]
+            )
+            session.commit()
+        ids.update(people)
+        ids.update(
+            other_factory_id=other_factory, owner_role_id=roles["owner"], delegate_role_id=roles["delegate"],
+            viewer_role_id=roles["viewer"], foreign_operator_id=foreign["operator"],
+            foreign_terminal_id=foreign["terminal"],
+        )
+        return ids
+
+    def lifecycle_calls(self, ids: dict[str, object], actor, *, factory=None, operator=None,
+                        terminal=None, membership=None) -> dict[str, object]:
+        factory_id = factory or ids["factory_id"]
+        principal = SimpleNamespace(user_id=actor)
+        body = lifecycle_routes.ReasonBody(reason="because")
+        operator_id = operator or ids["operator_id"]
+        terminal_id = terminal or ids["terminal_id"]
+        membership_id = membership or ids["m_member"]
+        return {
+            "deactivate factory": lambda db: lifecycle_routes.deactivate_factory(
+                factory_id=factory_id, payload=body, principal=principal, db=db),
+            "reactivate factory": lambda db: lifecycle_routes.reactivate_factory(
+                factory_id=factory_id, payload=body, principal=principal, db=db),
+            "deactivate operator": lambda db: lifecycle_routes.deactivate_operator(
+                factory_id=factory_id, operator_id=operator_id, payload=body, principal=principal, db=db),
+            "reactivate operator": lambda db: lifecycle_routes.reactivate_operator(
+                factory_id=factory_id, operator_id=operator_id, payload=body, principal=principal, db=db),
+            "rotate credential": lambda db: lifecycle_routes.rotate_terminal_credential(
+                factory_id=factory_id, terminal_id=terminal_id, payload=body, response=Response(),
+                principal=principal, db=db),
+            "deactivate membership": lambda db: lifecycle_routes.deactivate_membership(
+                factory_id=factory_id, membership_id=membership_id, payload=body, principal=principal, db=db),
+            "reactivate membership": lambda db: lifecycle_routes.reactivate_membership(
+                factory_id=factory_id, membership_id=membership_id, payload=body, principal=principal, db=db),
+        }
+
+    def serve(self, work):
+        """Run a service call like a route does: commit on success, roll back on error."""
+        with self.request_session() as db:
+            try:
+                result = work(db)
+                db.commit()
+                return result
+            except Exception:
+                db.rollback()
+                raise
+
+    def audit_of(self, ids: dict[str, object], entity_type: str) -> list[AuditLog]:
+        with self.Session() as session:
+            return list(
+                session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.factory_id == ids["factory_id"], AuditLog.entity_type == entity_type)
+                    .order_by(AuditLog.created_at, AuditLog.action)
+                )
+            )
+
+    def operator_sessions_revoked(self, ids: dict[str, object]) -> list[bool]:
+        with self.Session() as session:
+            return [
+                row.revoked_at is not None
+                for row in session.scalars(
+                    select(OperatorSession).where(OperatorSession.factory_id == ids["factory_id"])
+                )
+            ]
+
+    # Factory
+
+    def test_inactive_factory_rejects_every_write_in_postgres_but_still_answers_reads(self) -> None:
+        ids = self.seed_lifecycle()
+        self.open_operator_session(ids)
+        statement_id = self.add_statement(ids)
+        contribution_id = self.add_contribution(ids, 1)
+        self.serve(lambda db: lifecycle_service.deactivate_factory(
+            db, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="closing for the year"))
+
+        params = {
+            "f": ids["factory_id"], "batch": ids["batch_id"], "operation": ids["operation_id"],
+            "ov": ids["operation_variant_id"], "contribution": contribution_id, "operator": ids["operator_id"],
+            "terminal": ids["terminal_id"], "role": ids["delegate_role_id"], "membership": ids["m_member"],
+            "statement": statement_id, "user": ids["owner"],
+        }
+        writes = (
+            "UPDATE batches SET product_name = 'x' WHERE id = :batch",
+            "UPDATE operations SET name = 'x' WHERE id = :operation",
+            "UPDATE operation_variants SET target_quantity = target_quantity WHERE id = :ov",
+            "UPDATE contributions SET quantity = quantity WHERE id = :contribution",
+            "UPDATE operators SET name = 'x' WHERE id = :operator",
+            "UPDATE terminals SET name = 'x' WHERE id = :terminal",
+            "UPDATE operator_sessions SET last_seen_at = now() WHERE factory_id = :f",
+            "UPDATE roles SET description = 'x' WHERE id = :role",
+            "DELETE FROM role_permissions WHERE role_id = :role",
+            "UPDATE memberships SET created_at = created_at WHERE id = :membership",
+            "UPDATE compensation_statements SET status = status WHERE id = :statement",
+            "INSERT INTO notifications (id, factory_id, recipient_user_id, type, title, message) "
+            "VALUES (gen_random_uuid(), :f, :user, 'T', 'T', 'M')",
+            "UPDATE factories SET name = 'renamed' WHERE id = :f",
+        )
+        for sql in writes:
+            with self.subTest(sql=sql), self.assert_db_error("55000", message="not active"):
+                with self.request_session() as session:
+                    session.execute(text(sql), params)
+        with self.subTest(sql="INSERT payments"), self.assert_db_error("55000", message="not active"):
+            with self.request_session() as session:
+                session.add(Payment(id=uuid4(), statement_id=statement_id, amount=Decimal("1.00"),
+                                    status="PENDING", paid_at=None, recorded_by_user_id=ids["owner"]))
+                session.commit()
+
+        # Reads still work, for the Owner and for the account's login.
+        with self.request_session() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(Batch)), 1)
+            self.assertTrue(
+                rbac_service.get_effective_permissions(
+                    db, actor_user_id=ids["owner"], factory_id=ids["factory_id"]).is_owner)
+            rbac_service.list_roles(db, actor_user_id=ids["owner"], factory_id=ids["factory_id"])
+            self.assertIsNotNone(authenticate_user(
+                db, email=db.get(User, ids["owner"]).email, password="secret-pass"))
+
+        # HTTP layer: administrative writes answer 409.
+        owner = SimpleNamespace(user_id=ids["owner"])
+        calls = self.lifecycle_calls(ids, ids["owner"])
+        creations = {
+            "create role": lambda db: rbac_routes.create_role(
+                factory_id=ids["factory_id"],
+                payload=rbac_routes.RoleCreate(name="Nuevo", permission_codes=[], reason="because"),
+                principal=owner, db=db),
+            "deactivate operator": calls["deactivate operator"],
+            "rotate credential": calls["rotate credential"],
+            "deactivate membership": calls["deactivate membership"],
+            "deactivate again": calls["deactivate factory"],
+        }
+        for name, call in creations.items():
+            with self.subTest(call=name):
+                self.assertEqual(self.respond(call)[0], 409)
+        with self.assert_db_error("55000", message="not active"):
+            self.serve(lambda db: register_payment(
+                db, statement_id=statement_id, actor_user_id=ids["owner"], amount=Decimal("1")))
+
+        # Only the Owner can reactivate; then writes work again.
+        reactivate = {actor: self.lifecycle_calls(ids, ids[actor])["reactivate factory"]
+                      for actor in ("delegate", "outsider", "owner")}
+        self.assertEqual(self.respond(reactivate["delegate"])[0], 403)
+        self.assertEqual(self.respond(reactivate["outsider"]), (404, "Factory not found"))
+        self.assertEqual(self.respond(reactivate["owner"])[0], 200)
+        with self.request_session() as session:
+            session.execute(text("UPDATE batches SET product_name = 'x' WHERE id = :batch"), params)
+            session.commit()
+        logs = self.audit_of(ids, "Factory")
+        self.assertEqual([log.action for log in logs], ["factory.deactivated", "factory.reactivated"])
+        self.assertEqual(logs[0].reason, "closing for the year")
+        self.assertEqual((logs[0].old_values, logs[0].new_values), ({"status": "ACTIVE"}, {"status": "INACTIVE"}))
+        self.assertEqual(logs[0].actor_user_id, ids["owner"])
+
+    def test_factory_status_changes_need_an_owner_a_reason_and_nothing_else_changed(self) -> None:
+        ids = self.seed_lifecycle()
+        with self.request_session() as db:
+            for blank in (None, "", "  "):
+                with self.assertRaises(ValueError):
+                    lifecycle_service.deactivate_factory(
+                        db, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason=blank)
+            with self.assertRaises(PermissionError):
+                lifecycle_service.deactivate_factory(
+                    db, actor_user_id=ids["delegate"], factory_id=ids["factory_id"], reason="r")
+            db.rollback()
+        for actor, reason, state in (
+            (None, "r", "42501"), ("delegate", "r", "42501"), ("owner", "  ", "23514"),
+        ):
+            with self.subTest(actor=actor, reason=reason), self.assert_db_error(state):
+                with self.acting(ids[actor] if actor else None, reason=reason) as session:
+                    session.execute(text("UPDATE factories SET status = 'INACTIVE' WHERE id = :f"),
+                                    {"f": ids["factory_id"]})
+        with self.assert_db_error("23514", message="other Factory data"):
+            with self.acting(ids["owner"]) as session:
+                session.execute(
+                    text("UPDATE factories SET status = 'INACTIVE', name = 'sneaky' WHERE id = :f"),
+                    {"f": ids["factory_id"]})
+        with self.assert_db_error("23514"):
+            with self.acting(ids["owner"]) as session:
+                session.execute(text("UPDATE factories SET status = 'ARCHIVED' WHERE id = :f"),
+                                {"f": ids["factory_id"]})
+        self.assertEqual(self.audit_of(ids, "Factory"), [])
+
+    def test_lifecycle_endpoints_keep_the_404_and_403_policy(self) -> None:
+        ids = self.seed_lifecycle()
+        for actor, factory in (("outsider", ids["factory_id"]), ("other_owner", ids["factory_id"]),
+                               ("owner", uuid4())):
+            if actor == "other_owner":
+                continue  # a viewer of this Factory, tested below as a member without rights
+            for name, call in self.lifecycle_calls(ids, ids[actor], factory=factory).items():
+                with self.subTest(actor=actor, call=name):
+                    self.assertEqual(self.respond(call), (404, "Factory not found"))
+        # A member of this Factory without the permission: 403 everywhere.
+        for actor in ("nobody", "other_owner"):
+            for name, call in self.lifecycle_calls(ids, ids[actor]).items():
+                with self.subTest(actor=actor, call=name):
+                    self.assertEqual(self.respond(call)[0], 403)
+        # A delegate with the three permissions still cannot deactivate the Factory itself.
+        self.assertEqual(self.respond(self.lifecycle_calls(ids, ids["delegate"])["deactivate factory"])[0], 403)
+        # Another Factory's rows look exactly like missing ones.
+        for name, kwargs, missing in (
+            ("deactivate operator", {"operator": ids["foreign_operator_id"]}, {"operator": uuid4()}),
+            ("rotate credential", {"terminal": ids["foreign_terminal_id"]}, {"terminal": uuid4()}),
+            ("deactivate membership", {"membership": ids["m_other_owner_b"]}, {"membership": uuid4()}),
+        ):
+            foreign = self.respond(self.lifecycle_calls(ids, ids["owner"], **kwargs)[name])
+            absent = self.respond(self.lifecycle_calls(ids, ids["owner"], **missing)[name])
+            with self.subTest(call=name):
+                self.assertEqual(foreign[0], 404)
+                self.assertEqual(foreign, absent)
+
+    def test_factory_deactivation_waits_for_open_writes_and_later_writes_fail(self) -> None:
+        ids = self.seed_lifecycle()
+        first = self.request_session()
+        first.execute(text("UPDATE batches SET product_name = 'writer' WHERE id = :b"), {"b": ids["batch_id"]})
+
+        def deactivate(session: Session) -> str:
+            lifecycle_service.deactivate_factory(
+                session, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="stop")
+            session.commit()
+            return "deactivated"
+
+        waited, outcome = self.run_while_first_is_open(first, deactivate)
+        self.assertTrue(waited, "deactivation must wait for the write in flight")
+        self.assertEqual(outcome, "deactivated")
+        with self.assert_db_error("55000"):
+            with self.request_session() as session:
+                session.execute(text("UPDATE batches SET product_name = 'late' WHERE id = :b"), {"b": ids["batch_id"]})
+        with self.Session() as session:
+            self.assertEqual(session.get(Batch, ids["batch_id"]).product_name, "writer")
+
+    def test_writes_wait_for_an_open_deactivation_and_then_fail(self) -> None:
+        ids = self.seed_lifecycle()
+        first = self.request_session()
+        lifecycle_service.deactivate_factory(
+            first, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="stop")
+
+        def write(session: Session) -> str:
+            try:
+                session.execute(text("UPDATE batches SET product_name = 'late' WHERE id = :b"), {"b": ids["batch_id"]})
+                session.commit()
+                return "written"
+            except DBAPIError as error:
+                session.rollback()
+                return error.orig.sqlstate
+
+        waited, outcome = self.run_while_first_is_open(first, write)
+        self.assertTrue(waited, "the write must wait for the open deactivation")
+        self.assertEqual(outcome, "55000")
+
+    def test_deactivation_does_not_lose_or_duplicate_a_contribution_in_flight(self) -> None:
+        ids = self.seed_lifecycle()
+        token = self.open_operator_session(ids)
+
+        def deactivate(session: Session) -> None:
+            lifecycle_service.deactivate_factory(
+                session, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="stop")
+            session.commit()
+
+        with self.request_session() as db:
+            principal = self.authenticate_request(db, ids, token)
+            db.commit = db.flush  # keep the route's transaction open
+            self.assertEqual(self.post_contribution(db, ids, principal), 201)
+            del db.commit
+            waited, _ = self.run_while_first_is_open(db, deactivate)
+        self.assertTrue(waited, "deactivation did not wait for the contribution")
+        self.assertEqual(self.production_state(ids), (1, True))
+        with self.Session() as session:
+            self.assertEqual(session.get(Factory, ids["factory_id"]).status, "INACTIVE")
+        # The session was consumed, and nobody can use it on an inactive Factory.
+        with self.request_session() as db, self.assertRaises(HTTPException):
+            self.authenticate_request(db, ids, token)
+
+    def test_operator_login_on_an_inactive_factory_is_generic_and_not_counted(self) -> None:
+        ids = self.seed_lifecycle()
+        self.serve(lambda db: lifecycle_service.deactivate_factory(
+            db, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="stop"))
+        now = datetime.now(timezone.utc)
+        for attempt in range(7):
+            pin = "1234" if attempt == 0 else "9999"
+            with self.Session() as session:
+                result = authenticate_operator(
+                    session, factory_id=ids["factory_id"], operator_code="OP-1", pin=pin,
+                    terminal_credential=ids["terminal_credential"], now=now + timedelta(seconds=attempt))
+                session.commit()
+            self.assertEqual((result.operator, result.locked, result.newly_locked), (None, False, False))
+        with self.Session() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(OperatorAuthThrottle)), 0)
+            self.assertEqual(session.scalar(select(func.count()).select_from(Notification)), 0)
+        self.serve(lambda db: lifecycle_service.reactivate_factory(
+            db, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="reopen"))
+        with self.Session() as session:
+            result = authenticate_operator(
+                session, factory_id=ids["factory_id"], operator_code="OP-1", pin="1234",
+                terminal_credential=ids["terminal_credential"], now=now + timedelta(minutes=1))
+            self.assertIsNotNone(result.operator)
+
+    # Operators and Terminals
+
+    def test_operator_deactivation_revokes_sessions_in_the_same_transaction(self) -> None:
+        ids = self.seed_lifecycle()
+        token = self.open_operator_session(ids)
+        with self.request_session() as db:
+            lifecycle_service.set_operator_status(
+                db, actor_user_id=ids["delegate"], factory_id=ids["factory_id"],
+                operator_id=ids["operator_id"], active=False, reason="left the company")
+            # Still uncommitted: both the status and the revocation are in this transaction.
+            self.assertEqual(self.operator_sessions_revoked(ids), [False])
+            db.commit()
+        self.assertEqual(self.operator_sessions_revoked(ids), [True])
+        with self.request_session() as db, self.assertRaises(HTTPException):
+            self.authenticate_request(db, ids, token)
+        with self.assertRaises(ConflictError):
+            self.serve(lambda db: lifecycle_service.set_operator_status(
+                db, actor_user_id=ids["delegate"], factory_id=ids["factory_id"],
+                operator_id=ids["operator_id"], active=False, reason="again"))
+        self.serve(lambda db: lifecycle_service.set_operator_status(
+            db, actor_user_id=ids["delegate"], factory_id=ids["factory_id"],
+            operator_id=ids["operator_id"], active=True, reason="came back"))
+        # Reactivation does not bring the old session back.
+        self.assertEqual(self.operator_sessions_revoked(ids), [True])
+        with self.request_session() as db, self.assertRaises(HTTPException):
+            self.authenticate_request(db, ids, token)
+        logs = self.audit_of(ids, "Operator")
+        self.assertEqual([log.action for log in logs], ["operator.deactivated", "operator.reactivated"])
+        self.assertEqual(logs[0].actor_user_id, ids["delegate"])
+        self.assertEqual((logs[0].reason, logs[0].new_values), ("left the company", {"status": "INACTIVE"}))
+
+    def test_operator_status_needs_permission_reason_and_is_enforced_without_the_service(self) -> None:
+        ids = self.seed_lifecycle()
+        for blank in (None, "", "  "):
+            with self.assertRaises(ValueError):
+                self.serve(lambda db: lifecycle_service.set_operator_status(
+                    db, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+                    operator_id=ids["operator_id"], active=False, reason=blank))
+        with self.assertRaises(PermissionError):
+            self.serve(lambda db: lifecycle_service.set_operator_status(
+                db, actor_user_id=ids["nobody"], factory_id=ids["factory_id"],
+                operator_id=ids["operator_id"], active=False, reason="r"))
+        # Direct SQL still needs an actor with the right and a reason.
+        self.open_operator_session(ids)
+        for actor, reason, state in (
+            (None, "r", "42501"), ("nobody", "r", "42501"), ("delegate", " ", "23514"),
+        ):
+            with self.subTest(actor=actor, reason=reason), self.assert_db_error(state):
+                with self.acting(ids[actor] if actor else None, reason=reason) as session:
+                    session.execute(text("UPDATE operators SET status = 'INACTIVE' WHERE id = :o"),
+                                    {"o": ids["operator_id"]})
+        self.assertEqual(self.operator_sessions_revoked(ids), [False])
+        with self.acting(ids["owner"]) as session:
+            session.execute(text("UPDATE operators SET status = 'INACTIVE' WHERE id = :o"),
+                            {"o": ids["operator_id"]})
+            session.commit()
+        self.assertEqual(self.operator_sessions_revoked(ids), [True])
+
+    def test_terminal_rotation_invalidates_sessions_and_the_old_credential(self) -> None:
+        ids = self.seed_lifecycle()
+        token = self.open_operator_session(ids)
+        old_credential = ids["terminal_credential"]
+        old_hash = terminal_hash_of(ids)
+        new_credential = self.serve(lambda db: lifecycle_service.rotate_terminal_credential(
+            db, actor_user_id=ids["delegate"], factory_id=ids["factory_id"],
+            terminal_id=ids["terminal_id"], reason="lost tablet"))
+        self.assertNotEqual(new_credential, old_credential)
+        self.assertEqual(self.operator_sessions_revoked(ids), [True])
+        with self.request_session() as db, self.assertRaises(HTTPException):
+            self.authenticate_request(db, ids, token)
+        now = datetime.now(timezone.utc)
+        with self.Session() as session:
+            old = authenticate_operator(session, factory_id=ids["factory_id"], operator_code="OP-1",
+                                        pin="1234", terminal_credential=old_credential, now=now)
+            new = authenticate_operator(session, factory_id=ids["factory_id"], operator_code="OP-1",
+                                        pin="1234", terminal_credential=new_credential, now=now)
+            session.commit()
+        self.assertIsNone(old.operator)
+        self.assertIsNotNone(new.operator)
+        # The secret and both hashes never reach the audit trail.
+        with self.Session() as session:
+            trail = " ".join(
+                f"{log.action} {log.old_values} {log.new_values} {log.reason}"
+                for log in session.scalars(select(AuditLog))
+            )
+            notes = " ".join(n.message for n in session.scalars(select(Notification)))
+            new_hash = session.get(Terminal, ids["terminal_id"]).credential_hash
+        for secret in (new_credential, old_credential, old_hash, new_hash):
+            self.assertNotIn(secret, trail)
+            self.assertNotIn(secret, notes)
+        logs = self.audit_of(ids, "Terminal")
+        self.assertEqual([log.action for log in logs], ["terminal.credential_rotated"])
+        self.assertEqual((logs[0].actor_user_id, logs[0].reason), (ids["delegate"], "lost tablet"))
+        other = self.serve(lambda db: lifecycle_service.rotate_terminal_credential(
+            db, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+            terminal_id=ids["terminal_id"], reason="again"))
+        self.assertNotIn(other, (old_credential, new_credential))
+
+    def test_terminal_rotation_is_authorized_and_enforced_in_the_database(self) -> None:
+        ids = self.seed_lifecycle()
+        with self.assertRaises(PermissionError):
+            self.serve(lambda db: lifecycle_service.rotate_terminal_credential(
+                db, actor_user_id=ids["nobody"], factory_id=ids["factory_id"],
+                terminal_id=ids["terminal_id"], reason="r"))
+        for blank in (None, " "):
+            with self.assertRaises(ValueError):
+                self.serve(lambda db: lifecycle_service.rotate_terminal_credential(
+                    db, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+                    terminal_id=ids["terminal_id"], reason=blank))
+        new_hash = issue_terminal_credential()[1]
+        for actor, reason, state in ((None, "r", "42501"), ("nobody", "r", "42501"), ("delegate", "", "23514")):
+            with self.subTest(actor=actor), self.assert_db_error(state):
+                with self.acting(ids[actor] if actor else None, reason=reason) as session:
+                    session.execute(text("UPDATE terminals SET credential_hash = :h WHERE id = :t"),
+                                    {"h": new_hash, "t": ids["terminal_id"]})
+        self.open_operator_session(ids)
+        with self.acting(ids["owner"]) as session:
+            session.execute(text("UPDATE terminals SET credential_hash = :h WHERE id = :t"),
+                            {"h": new_hash, "t": ids["terminal_id"]})
+            session.commit()
+        self.assertEqual(self.operator_sessions_revoked(ids), [True])
+        with self.acting(ids["owner"]) as session:
+            session.execute(text("UPDATE terminals SET revoked_at = now() WHERE id = :t"), {"t": ids["terminal_id"]})
+            session.commit()
+        with self.assertRaises(ConflictError):
+            self.serve(lambda db: lifecycle_service.rotate_terminal_credential(
+                db, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+                terminal_id=ids["terminal_id"], reason="r"))
+
+    def test_rotation_response_shows_the_secret_once_and_is_not_cacheable(self) -> None:
+        ids = self.seed_lifecycle()
+        response = Response()
+        with self.request_session() as db:
+            body = lifecycle_routes.rotate_terminal_credential(
+                factory_id=ids["factory_id"], terminal_id=ids["terminal_id"],
+                payload=lifecycle_routes.ReasonBody(reason="because"), response=response,
+                principal=SimpleNamespace(user_id=ids["owner"]), db=db)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(len(body["credential"]), 43)
+        with self.Session() as session:
+            self.assertNotEqual(session.get(Terminal, ids["terminal_id"]).credential_hash, body["credential"])
+
+    # Memberships and the last Owner
+
+    def test_membership_deactivation_is_delegable_but_never_over_an_owner(self) -> None:
+        ids = self.seed_lifecycle()
+
+        def change(actor, membership, *, active=False, reason="r"):
+            return self.serve(lambda db: lifecycle_service.set_membership_status(
+                db, actor_user_id=ids[actor], factory_id=ids["factory_id"],
+                membership_id=ids[membership] if isinstance(membership, str) else membership,
+                active=active, reason=reason))
+
+        change("delegate", "m_member")
+        with self.request_session() as db, self.assertRaises(LookupError):
+            rbac_service.get_effective_permissions(db, actor_user_id=ids["member"], factory_id=ids["factory_id"])
+        change("delegate", "m_member", active=True)
+        with self.assertRaises(PermissionError):
+            change("nobody", "m_member")
+        with self.assertRaises(PermissionError):
+            change("delegate", "m_owner2")
+        with self.assert_db_error("42501", message="Owner"):
+            with self.acting(ids["delegate"]) as session:
+                session.execute(text("UPDATE memberships SET status = 'INACTIVE' WHERE id = :m"),
+                                {"m": ids["m_owner2"]})
+        with self.assertRaises(ValueError):
+            change("owner", "m_member", reason=" ")
+        with self.assertRaises(LookupError):
+            change("owner", uuid4())
+        with self.assertRaises(LookupError):
+            change("owner", "m_other_owner_b")
+        # An Owner may suspend another Owner, but never the last one.
+        change("owner", "m_owner2")
+        with self.assertRaises(ConflictError):
+            change("owner", "m_owner")
+        with self.assert_db_error("23514", message="at least one active Owner"):
+            with self.acting(ids["owner"]) as session:
+                session.execute(text("UPDATE memberships SET status = 'INACTIVE' WHERE id = :m"),
+                                {"m": ids["m_owner"]})
+        self.assertEqual(self.owners_left({"factory": ids["factory_id"]}), 1)
+        logs = [log for log in self.audit_actions({"factory": ids["factory_id"]})
+                if log.action == "membership.status_changed"]
+        self.assertEqual(len(logs), 3)  # member off, member on, owner2 off
+        self.assertEqual(sorted(log.new_values["status"] for log in logs), ["ACTIVE", "INACTIVE", "INACTIVE"])
+
+    def test_the_last_owner_survives_user_status_changes_by_any_path(self) -> None:
+        ids = self.seed_lifecycle()
+        deactivate_user = "UPDATE users SET status = 'INACTIVE' WHERE id = :u"
+        with self.request_session() as session:
+            session.execute(text(deactivate_user), {"u": ids["owner2"]})
+            session.commit()  # two Owners: one may go
+        with self.assert_db_error("23514", message="at least one active Owner"):
+            with self.request_session() as session:
+                session.execute(text(deactivate_user), {"u": ids["owner"]})
+        with self.assert_db_error("23514", message="at least one active Owner"):
+            with self.request_session() as session:
+                session.execute(text("UPDATE users SET status = 'SUSPENDED' WHERE id = :u"), {"u": ids["owner"]})
+        # The protection follows the account: this user is the sole Owner of Factory B,
+        # although here they are only a viewer.
+        with self.assert_db_error("23514", message="at least one active Owner"):
+            with self.request_session() as session:
+                session.execute(text(deactivate_user), {"u": ids["other_owner"]})
+        with self.Session() as session:
+            self.assertEqual(session.get(User, ids["owner"]).status, "ACTIVE")
+            self.assertEqual(session.get(User, ids["owner2"]).status, "INACTIVE")
+
+    def test_two_owners_cannot_deactivate_each_others_accounts_concurrently(self) -> None:
+        ids = self.seed_lifecycle()
+        deactivate_user = "UPDATE users SET status = 'INACTIVE' WHERE id = :u"
+        first = self.request_session()
+        first.execute(text(deactivate_user), {"u": ids["owner2"]})
+
+        def second_work(session: Session) -> str:
+            try:
+                session.execute(text(deactivate_user), {"u": ids["owner"]})
+                session.commit()
+                return "changed"
+            except DBAPIError as error:
+                session.rollback()
+                return error.orig.sqlstate
+
+        waited, outcome = self.run_while_first_is_open(first, second_work)
+        self.assertTrue(waited, "the second account change must queue behind the first")
+        self.assertEqual(outcome, "23514")
+        with self.Session() as session:
+            active = session.scalar(select(func.count()).select_from(User).where(
+                User.id.in_((ids["owner"], ids["owner2"])), User.status == "ACTIVE"))
+        self.assertEqual(active, 1)
+
+    def test_two_owners_suspending_each_other_serialize_without_deadlock(self) -> None:
+        ids = self.seed_lifecycle()
+        first = self.request_session()
+        lifecycle_service.set_membership_status(
+            first, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+            membership_id=ids["m_owner2"], active=False, reason="swap")
+
+        def second_work(session: Session) -> str:
+            try:
+                lifecycle_service.set_membership_status(
+                    session, actor_user_id=ids["owner2"], factory_id=ids["factory_id"],
+                    membership_id=ids["m_owner"], active=False, reason="swap")
+                session.commit()
+                return "changed"
+            except (LookupError, PermissionError, ConflictError) as error:
+                session.rollback()
+                return type(error).__name__
+
+        waited, outcome = self.run_while_first_is_open(first, second_work)
+        self.assertTrue(waited, "the second Owner must wait for the first change")
+        self.assertEqual(outcome, "LookupError")  # owner2 is no longer a member once the first commits
+        self.assertEqual(self.owners_left({"factory": ids["factory_id"]}), 1)
+
+    # Catalog, Owner rename and the barrier's coverage
+
+    def test_catalog_groups_admin_permissions_and_roles_manage_is_owner_exclusive(self) -> None:
+        ids = self.seed_lifecycle()
+        with self.request_session() as db:
+            catalog = {item["code"]: item for item in rbac_service.list_permission_catalog(
+                db, actor_user_id=ids["nobody"], factory_id=ids["factory_id"])}
+        for code in ("operators.manage", "terminals.manage", "memberships.manage", "roles.manage"):
+            self.assertEqual(catalog[code]["category"], "ADMIN")
+        self.assertTrue(catalog["roles.manage"]["owner_exclusive"])
+        self.assertFalse(catalog["operators.manage"]["owner_exclusive"])
+        owner = dict(actor_user_id=ids["owner"], factory_id=ids["factory_id"])
+        with self.request_session() as db:
+            with self.assertRaises(ValueError):
+                rbac_service.set_role_permissions(
+                    db, role_id=ids["delegate_role_id"], permission_codes=["roles.manage"], reason="r", **owner)
+            db.rollback()
+            with self.assertRaises(ValueError):
+                rbac_service.create_role(
+                    db, name="X", description=None, permission_codes=["roles.manage"], reason="r", **owner)
+            db.rollback()
+            self.assertIn("roles.manage", rbac_service.get_effective_permissions(db, **owner).permission_codes)
+        with self.assert_db_error("23514", message="exclusive to the Owner"):
+            with self.request_session() as session:
+                session.execute(text(
+                    "INSERT INTO role_permissions (id, role_id, permission_id) "
+                    "SELECT gen_random_uuid(), :r, id FROM permissions WHERE code = 'roles.manage'"),
+                    {"r": ids["viewer_role_id"]})
+
+    def test_owner_role_rename_is_audited_unique_and_keeps_its_identity(self) -> None:
+        ids = self.seed_lifecycle()
+        owner = dict(actor_user_id=ids["owner"], factory_id=ids["factory_id"], role_id=ids["owner_role_id"])
+        with self.assertRaises(ConflictError):
+            self.serve(lambda db: rbac_service.update_role(
+                db, name="delegado", description=None, description_given=False, reason="r", **owner))
+        self.serve(lambda db: rbac_service.update_role(
+            db, name="Propietario", description=None, description_given=False, reason="branding", **owner))
+        with self.Session() as session:
+            role = session.get(Role, ids["owner_role_id"])
+            self.assertEqual((role.name, role.system_key), ("Propietario", "OWNER"))
+        with self.request_session() as db:  # the renamed role still authorizes its members
+            rbac_service.list_roles(db, actor_user_id=ids["owner"], factory_id=ids["factory_id"])
+        logs = [log for log in self.audit_actions({"factory": ids["factory_id"]}) if log.action == "role.updated"]
+        self.assertEqual((logs[0].old_values["name"], logs[0].new_values["name"]), ("Titular", "Propietario"))
+        with self.assert_db_error("55000"):
+            with self.acting(ids["owner"]) as session:
+                session.execute(text("UPDATE roles SET system_key = NULL WHERE id = :r"), {"r": ids["owner_role_id"]})
+
+    def test_a_second_concurrent_deactivation_gets_a_clean_conflict(self) -> None:
+        ids = self.seed_lifecycle()
+        first = self.request_session()
+        lifecycle_service.deactivate_factory(
+            first, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="one")
+
+        def second_work(session: Session) -> str:
+            try:
+                lifecycle_service.deactivate_factory(
+                    session, actor_user_id=ids["owner2"], factory_id=ids["factory_id"], reason="two")
+                session.commit()
+                return "deactivated twice"
+            except ConflictError:
+                session.rollback()
+                return "ConflictError"
+
+        waited, outcome = self.run_while_first_is_open(first, second_work)
+        self.assertTrue(waited, "the second deactivation must wait for the first")
+        self.assertEqual(outcome, "ConflictError")
+        self.assertEqual([log.action for log in self.audit_of(ids, "Factory")], ["factory.deactivated"])
+
+    def test_membership_change_waits_for_role_changes_and_authorizes_again(self) -> None:
+        ids = self.seed_lifecycle()
+        first = self.request_session()
+        rbac_service.set_role_permissions(
+            first, actor_user_id=ids["owner"], factory_id=ids["factory_id"],
+            role_id=ids["delegate_role_id"], permission_codes=[], reason="take the rights away")
+
+        def second_work(session: Session) -> str:
+            try:
+                lifecycle_service.set_membership_status(
+                    session, actor_user_id=ids["delegate"], factory_id=ids["factory_id"],
+                    membership_id=ids["m_member"], active=False, reason="late")
+                session.commit()
+                return "changed"
+            except PermissionError:
+                session.rollback()
+                return "PermissionError"
+
+        waited, outcome = self.run_while_first_is_open(first, second_work)
+        self.assertTrue(waited, "the membership change must wait for the open role change")
+        self.assertEqual(outcome, "PermissionError")
+
+    def test_only_an_owner_can_reactivate_a_factory_even_with_every_other_permission(self) -> None:
+        """Direct SQL: a role holding factory.settings.manage and the admin rights is not enough."""
+        ids = self.seed_lifecycle()
+        with self.Session() as session:
+            permission_id = session.scalar(
+                select(Permission.id).where(Permission.code == "factory.settings.manage")
+            )
+            self.assertIsNotNone(permission_id)
+            session.add(RolePermission(role_id=ids["delegate_role_id"], permission_id=permission_id))
+            session.commit()
+        self.serve(lambda db: lifecycle_service.deactivate_factory(
+            db, actor_user_id=ids["owner"], factory_id=ids["factory_id"], reason="stop"))
+        for actor in ("delegate", "nobody", "outsider", None):
+            with self.subTest(actor=actor), self.assert_db_error("42501"):
+                with self.acting(ids[actor] if actor else None, reason="reopen") as session:
+                    session.execute(text("UPDATE factories SET status = 'ACTIVE' WHERE id = :f"),
+                                    {"f": ids["factory_id"]})
+        with self.Session() as session:
+            self.assertEqual(session.get(Factory, ids["factory_id"]).status, "INACTIVE")
+        with self.acting(ids["owner"], reason="reopen") as session:
+            session.execute(text("UPDATE factories SET status = 'ACTIVE' WHERE id = :f"), {"f": ids["factory_id"]})
+            session.commit()
+        with self.Session() as session:
+            self.assertEqual(session.get(Factory, ids["factory_id"]).status, "ACTIVE")
+
+    def test_every_factory_scoped_table_has_the_write_barrier(self) -> None:
+        expected = {
+            table.name for table in Base.metadata.tables.values()
+            if ("factory_id" in table.c or table.name in ("payments", "role_permissions"))
+            and table.name not in ("factories", "audit_logs")
+        }
+        with self.engine.connect() as connection:
+            guarded = set(connection.execute(text(
+                "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE t.tgname = 'traza_000_factory_active' AND n.nspname = current_schema()"
+            )).scalars())
+        self.assertEqual(guarded, expected)
+        for table in ("factories", "audit_logs", "users", "permissions", "auth_sessions"):
+            self.assertNotIn(table, guarded)
+        self.assertGreaterEqual(len(guarded), 20)
 
 
 if __name__ == "__main__":
