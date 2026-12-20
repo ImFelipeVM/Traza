@@ -1,0 +1,3 @@
+-r requirements.txt
+# Test-only dependency: Starlette's TestClient needs it for real HTTP-layer tests.
+httpx>=0.27,<1.0

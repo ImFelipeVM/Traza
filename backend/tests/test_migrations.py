@@ -53,7 +53,8 @@ class MigrationStructureTests(unittest.TestCase):
         initial = load_revision("0001_initial_schema.py")
         source = (VERSIONS / "0001_initial_schema.py").read_text(encoding="utf-8")
 
-        self.assertEqual(set(initial.TABLE_NAMES), set(Base.metadata.tables))
+        # factory_creation_requests comes later, from 0006.
+        self.assertEqual(set(initial.TABLE_NAMES) | {"factory_creation_requests"}, set(Base.metadata.tables))
         self.assertEqual(
             {entry[1] for entry in initial.PERMISSION_CATALOG},
             {
@@ -300,6 +301,60 @@ class LifecycleMigrationTests(unittest.TestCase):
         self.assertIn("category", permissions.c)
         self.assertIn("owner_exclusive", permissions.c)
         self.assertIn("owner_exclusive", " ".join(self.lifecycle.SCHEMA_DDL))
+
+
+class AccountsMigrationTests(unittest.TestCase):
+    """0005 is incremental: users gain a name and a case-insensitive unique email."""
+
+    def setUp(self) -> None:
+        self.accounts = load_revision("0005_accounts.py")
+
+    def test_revision_is_chained_after_the_lifecycle(self) -> None:
+        self.assertEqual((self.accounts.revision, self.accounts.down_revision), ("0005_accounts", "0004_lifecycle"))
+
+    def test_earlier_revisions_do_not_mention_the_accounts_objects(self) -> None:
+        for name in ("0001_initial_schema.py", "0002_postgresql_triggers.py", "0003_rbac.py", "0004_lifecycle.py"):
+            text = (VERSIONS / name).read_text(encoding="utf-8")
+            for word in ("display_name", "uq_users_email_normalized"):
+                self.assertNotIn(word, text, name)
+
+    def test_statements_are_safe_and_never_drop_data(self) -> None:
+        statements = self.accounts.SCHEMA_DDL
+        self.assertFalse(any("%%" in ddl for ddl in statements))
+        self.assertFalse(any(re.search(r"DROP|DELETE|TRUNCATE", ddl) for ddl in statements))
+
+    def test_upgrade_checks_for_duplicates_before_changing_anything(self) -> None:
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        bind.exec_driver_sql.return_value.fetchall.return_value = [("a@b.co",)]
+        with patch.object(self.accounts, "op") as op, patch.object(self.accounts, "sa") as sa:
+            op.get_bind.return_value = bind
+            sa.inspect.return_value.get_table_names.return_value = ["users"]
+            with self.assertRaisesRegex(RuntimeError, "no data was changed"):
+                self.accounts.upgrade()
+        executed = [call.args[0] for call in bind.exec_driver_sql.call_args_list]
+        self.assertEqual(executed, [self.accounts.DUPLICATE_EMAILS_SQL])
+
+    def test_upgrade_runs_every_statement_without_parameter_parsing(self) -> None:
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        bind.exec_driver_sql.return_value.fetchall.return_value = []
+        with patch.object(self.accounts, "op") as op, patch.object(self.accounts, "sa") as sa:
+            op.get_bind.return_value = bind
+            sa.inspect.return_value.get_table_names.return_value = ["users"]
+            self.accounts.upgrade()
+        calls = bind.exec_driver_sql.call_args_list[1:]
+        self.assertEqual([call.args[0] for call in calls], list(self.accounts.SCHEMA_DDL))
+        self.assertTrue(all(call.kwargs["execution_options"] == {"no_parameters": True} for call in calls))
+
+    def test_model_and_migration_agree(self) -> None:
+        users = Base.metadata.tables["users"]
+        self.assertFalse(users.c.display_name.nullable)
+        names = {c.name for c in users.constraints} | {i.name for i in users.indexes}
+        self.assertTrue({"ck_users_display_name_not_blank", "uq_users_email_normalized"} <= names)
+        sql = " ".join(self.accounts.SCHEMA_DDL)
+        for name in ("ck_users_display_name_not_blank", "uq_users_email_normalized"):
+            self.assertIn(name, sql)
 
 
 if __name__ == "__main__":

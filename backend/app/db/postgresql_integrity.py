@@ -8,6 +8,9 @@ against a deployed schema.
 from sqlalchemy import DDL, MetaData, event
 
 
+# Name the capacity trigger reports, so the API can tell it from other rejections.
+CAPACITY_CONSTRAINT = "ck_contributions_capacity"
+
 _FUNCTIONS = (
     r"""
     CREATE OR REPLACE FUNCTION traza_assert_factory_permission(
@@ -196,7 +199,7 @@ _FUNCTIONS = (
         END IF;
         IF active_total > capacity THEN
             RAISE EXCEPTION 'active contributions exceed operation variant capacity (%%)', capacity
-                USING ERRCODE = '23514';
+                USING ERRCODE = '23514', CONSTRAINT = 'ck_contributions_capacity';
         END IF;
         RETURN NEW;
     END;

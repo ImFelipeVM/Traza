@@ -8,6 +8,7 @@ in the process environment, so plain test discovery never touches a database.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import threading
 import time
@@ -20,8 +21,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from dotenv import dotenv_values
 from fastapi import HTTPException, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -37,6 +41,8 @@ from app.api.routes import rbac as rbac_routes
 from app.api.routes.operator_production import ContributionCreate, create_contribution
 from app.db.audit_context import set_audit_context
 from app.db.base import Base
+from app.db.session import get_db
+from app.main import app
 from app.models import (
     AuditLog,
     Batch,
@@ -66,7 +72,12 @@ from app.services.compensation import (
     register_payment,
     transition_payment_status,
 )
-from app.services.authentication import authenticate_user, digest_session_token, hash_password
+from app.services.accounts import register_account
+from app.services.authentication import (
+    authenticate_user,
+    digest_session_token,
+    hash_password,
+)
 from app.services.rbac import ConflictError
 from app.services import cadence as cadence_service
 from app.services import compensation as compensation_service
@@ -238,7 +249,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         session.add_all(
             [
                 Factory(id=factory_id, name="Test factory", status="ACTIVE", **FACTORY_CADENCE),
-                User(id=user_id, email=f"{user_id}@example.test", password_hash="hash", status="ACTIVE"),
+                User(id=user_id, email=f"{user_id}@example.test", display_name="Test", password_hash="hash", status="ACTIVE"),
                 Role(id=role_id, factory_id=factory_id, name="Owner"),
                 *permissions.values(),
                 Membership(
@@ -478,7 +489,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         session.add_all(
             [
                 Factory(id=factory_b, name="Other", status="ACTIVE", **FACTORY_CADENCE),
-                User(id=user_b, email=f"{user_b}@example.test", password_hash="hash", status="ACTIVE"),
+                User(id=user_b, email=f"{user_b}@example.test", display_name="Test", password_hash="hash", status="ACTIVE"),
                 Role(id=role_b, factory_id=factory_b, name="Other manager"),
                 Membership(user_id=user_b, factory_id=factory_b, role_id=role_b, status="ACTIVE"),
                 Operator(
@@ -1190,7 +1201,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         with self.Session.begin() as session:
             session.add_all([
                 Factory(id=other_factory_id, name="Another factory", status="ACTIVE", **FACTORY_CADENCE),
-                User(id=other_user_id, email=f"{other_user_id}@example.test", password_hash="hash", status="ACTIVE"),
+                User(id=other_user_id, email=f"{other_user_id}@example.test", display_name="Test", password_hash="hash", status="ACTIVE"),
                 Role(id=other_role_id, factory_id=other_factory_id, name="Other manager"),
                 Membership(
                     user_id=other_user_id, factory_id=other_factory_id,
@@ -1413,7 +1424,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     Role(id=other_role, factory_id=other_factory, name="Owner"),
                     Role(id=no_rights_role, factory_id=ids["factory_id"], name="Viewer"),
                     *[
-                        User(id=user_id, email=f"{user_id}@example.test", password_hash="hash", status="ACTIVE")
+                        User(id=user_id, email=f"{user_id}@example.test", display_name="Test", password_hash="hash", status="ACTIVE")
                         for user_id in people.values()
                     ],
                 ]
@@ -1623,7 +1634,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     Factory(id=ids["other_factory"], name="B", status="ACTIVE", **FACTORY_CADENCE),
                     *permissions,
                     *[
-                        User(id=ids[name], email=f"{ids[name]}@example.test", password_hash="hash", status="ACTIVE")
+                        User(id=ids[name], email=f"{ids[name]}@example.test", display_name="Test", password_hash="hash", status="ACTIVE")
                         for name in ("owner_a", "owner_b", "supervisor", "decoy", "outsider", "other_owner")
                     ],
                 ]
@@ -2094,7 +2105,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         with self.Session() as session:
             session.add_all(
                 [
-                    User(id=keyed_user, email=f"{keyed_user}@example.test", password_hash="hash", status="ACTIVE"),
+                    User(id=keyed_user, email=f"{keyed_user}@example.test", display_name="Test", password_hash="hash", status="ACTIVE"),
                     Role(id=keyed_role, factory_id=ids["factory_id"], name="Titular", system_key="OWNER"),
                 ]
             )
@@ -2158,7 +2169,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     *permissions.values(),
                     *[
                         User(id=user_id, email=f"{user_id}@example.test",
-                             password_hash=hash_password("secret-pass"), status="ACTIVE")
+                             display_name="Test", password_hash=hash_password("secret-pass"), status="ACTIVE")
                         for user_id in people.values()
                     ],
                 ]
@@ -2879,6 +2890,279 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         for table in ("factories", "audit_logs", "users", "permissions", "auth_sessions"):
             self.assertNotIn(table, guarded)
         self.assertGreaterEqual(len(guarded), 20)
+
+    # --- Block 7A: account registration and sign-in lockout --------------------
+
+    GOOD_PASSWORD = "Abcdefg!"
+
+    @contextmanager
+    def http_client(self):
+        """The real application, with its database dependency pointed at the temp schema."""
+        def override():
+            session = sessionmaker(self.engine, autoflush=False, autocommit=False)()
+            try:
+                yield session
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+        app.dependency_overrides[get_db] = override
+        try:
+            yield TestClient(app, raise_server_exceptions=False)
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+
+    def register_payload(self, **overrides) -> dict[str, str]:
+        payload = {"email": "Ana.Perez@Example.com", "display_name": "Ana Pérez", "password": self.GOOD_PASSWORD}
+        payload.update(overrides)
+        return payload
+
+    def account_rows(self) -> list[User]:
+        with self.Session() as session:
+            return list(session.scalars(select(User).order_by(User.created_at)))
+
+    def test_registration_creates_a_normalized_active_account(self) -> None:
+        with self.http_client() as client:
+            response = client.post("/auth/register", json=self.register_payload(email="  Ana.Perez@Example.COM "))
+        self.assertEqual(response.status_code, 201)
+        rows = self.account_rows()
+        self.assertEqual(len(rows), 1)
+        user = rows[0]
+        self.assertEqual((user.email, user.display_name, user.status), ("ana.perez@example.com", "Ana Pérez", "ACTIVE"))
+        self.assertNotIn(self.GOOD_PASSWORD, user.password_hash)
+        self.assertTrue(user.password_hash.startswith("scrypt$"))
+        self.assertNotIn("id", response.json())
+        with self.Session() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(Factory)), 0)
+            self.assertEqual(session.scalar(select(func.count()).select_from(Membership)), 0)
+
+    def test_a_registered_account_signs_in_whatever_the_email_case(self) -> None:
+        with self.http_client() as client:
+            client.post("/auth/register", json=self.register_payload())
+            for typed in ("ana.perez@example.com", "ANA.PEREZ@EXAMPLE.COM", " Ana.Perez@Example.com "):
+                with self.subTest(email=typed):
+                    login = client.post("/auth/login", json={"email": typed, "password": self.GOOD_PASSWORD})
+                    self.assertEqual(login.status_code, 200)
+                    me = client.get("/auth/me", headers={"Authorization": f"Bearer {login.json()['access_token']}"})
+                    self.assertEqual(me.json()["email"], "ana.perez@example.com")
+            wrong = client.post("/auth/login", json={"email": "ana.perez@example.com", "password": "Wrong-pass1"})
+            self.assertEqual(wrong.status_code, 401)
+
+    def test_a_repeated_email_gets_the_same_answer_and_creates_nothing(self) -> None:
+        with self.http_client() as client:
+            first = client.post("/auth/register", json=self.register_payload())
+            existing = self.account_rows()[0]
+            repeats = [
+                client.post("/auth/register", json=self.register_payload()),
+                client.post("/auth/register", json=self.register_payload(email="ANA.PEREZ@EXAMPLE.COM", display_name="Impostor")),
+                client.post("/auth/register", json=self.register_payload(email="  ana.perez@example.com  ", password="Different1!")),
+            ]
+        for repeat in repeats:
+            self.assertEqual(repeat.status_code, first.status_code)
+            self.assertEqual(repeat.json(), first.json())
+            self.assertEqual(set(repeat.headers) - {"date"}, set(first.headers) - {"date"})
+        rows = self.account_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].id, rows[0].display_name, rows[0].password_hash),
+                         (existing.id, existing.display_name, existing.password_hash))
+
+    def test_validation_failures_are_422_and_never_echo_the_password(self) -> None:
+        bad = {
+            "weak": self.register_payload(email="w@example.com", password="abcdefgh"),
+            "short": self.register_payload(email="s@example.com", password="Ab1!"),
+            "email as password": self.register_payload(email="Same@Example.com", password="same@example.com"),
+            "bad email": self.register_payload(email="not-an-email"),
+            "blank name": self.register_payload(email="b@example.com", display_name="   "),
+            "long name": self.register_payload(email="l@example.com", display_name="x" * 121),
+            "missing field": {"email": "m@example.com"},
+        }
+        with self.http_client() as client:
+            for label, payload in bad.items():
+                with self.subTest(case=label):
+                    response = client.post("/auth/register", json=payload)
+                    self.assertEqual(response.status_code, 422)
+                    self.assertNotIn(payload.get("password", "\0"), response.text)
+            oversized = client.post("/auth/register", json=self.register_payload(email="o@example.com", password="Ab!" * 400))
+            self.assertEqual(oversized.status_code, 422)
+        self.assertEqual(self.account_rows(), [])
+
+    def test_validation_errors_on_auth_routes_never_contain_the_password(self) -> None:
+        secret = "Sup3r-Secret-Value!"
+        long_secret = "Ab!" + "x" * 1100
+        cases = (
+            ("/auth/register", {"email": "a@example.com", "password": secret}),  # display_name missing
+            ("/auth/register", {"email": "a@example.com", "display_name": "A", "password": long_secret}),
+            ("/auth/register", {"display_name": "A", "password": secret}),  # email missing
+            ("/auth/register", {"email": 123, "display_name": "A", "password": secret}),
+            ("/auth/login", {"password": secret}),  # email missing
+            ("/auth/login", {"email": "a@example.com", "password": long_secret}),
+            ("/auth/login", {"email": "", "password": secret}),
+        )
+        with self.http_client() as client:
+            for path, payload in cases:
+                with self.subTest(path=path, fields=sorted(payload)):
+                    response = client.post(path, json=payload)
+                    self.assertEqual(response.status_code, 422)
+                    for value in (secret, long_secret[:40]):
+                        self.assertNotIn(value, response.text)
+                    detail = response.json()["detail"]
+                    self.assertTrue(detail)
+                    for item in detail:
+                        self.assertNotIn("input", item)
+                        self.assertTrue({"loc", "msg", "type"} <= set(item))
+        self.assertEqual(self.account_rows(), [])
+
+    def test_operator_login_validation_errors_never_contain_the_pin_or_the_terminal_credential(self) -> None:
+        ids = self.seed_factory()
+        credential = ids["terminal_credential"]
+        headers = {"X-Terminal-Credential": credential}
+        base = {"factory_id": str(ids["factory_id"]), "operator_code": "OP-1", "pin": "4827"}
+        cases = {
+            "pin not four digits": ({**base, "pin": "48a7"}, headers),
+            "pin too long": ({**base, "pin": "482799"}, headers),
+            "operator code missing": ({k: v for k, v in base.items() if k != "operator_code"}, headers),
+            "factory id invalid": ({**base, "factory_id": "not-a-uuid"}, headers),
+            "terminal header missing": (base, {}),
+        }
+        with self.http_client() as client:
+            for label, (payload, sent_headers) in cases.items():
+                with self.subTest(case=label):
+                    response = client.post("/operators/login", json=payload, headers=sent_headers)
+                    self.assertEqual(response.status_code, 422)
+                    for secret in (payload.get("pin"), credential, "4827"):
+                        if secret:
+                            self.assertNotIn(secret, response.text)
+                    for item in response.json()["detail"]:
+                        self.assertNotIn("input", item)
+            # The route class changes nothing for valid requests.
+            valid = client.post("/operators/login", json={**base, "pin": "1234"}, headers=headers)
+            self.assertEqual(valid.status_code, 200)
+            wrong = client.post("/operators/login", json={**base, "pin": "9999"}, headers=headers)
+            self.assertEqual(wrong.status_code, 401)
+
+    def test_the_database_rejects_emails_that_differ_only_by_case_or_spaces(self) -> None:
+        with self.Session() as session:
+            session.add(User(email="Ana@Example.com", display_name="Ana", password_hash="h", status="ACTIVE"))
+            session.commit()
+        for email in ("ana@example.com", "ANA@EXAMPLE.COM", "  ana@example.com "):
+            with self.subTest(email=email), self.assert_db_error("23505", constraint="uq_users_email_normalized"):
+                with self.Session() as session:
+                    session.add(User(email=email, display_name="Other", password_hash="h", status="ACTIVE"))
+                    session.commit()
+        with self.assert_db_error("23514", constraint="ck_users_display_name_not_blank"):
+            with self.Session() as session:
+                session.add(User(email="blank@example.com", display_name="  ", password_hash="h", status="ACTIVE"))
+                session.commit()
+        with self.assert_db_error("23502"):
+            with self.Session() as session:
+                session.execute(text("INSERT INTO users (id, email, password_hash, status) "
+                                     "VALUES (gen_random_uuid(), 'n@example.com', 'h', 'ACTIVE')"))
+
+    def test_concurrent_registrations_of_one_email_leave_one_account(self) -> None:
+        barrier = threading.Barrier(6, timeout=60)
+
+        def attempt(index: int) -> bool:
+            with self.Session() as session:
+                barrier.wait(timeout=60)
+                created = register_account(
+                    session, email=("Race@Example.com" if index % 2 else " race@example.COM"),
+                    display_name=f"Person {index}", password=self.GOOD_PASSWORD)
+                session.commit()
+                return created
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outcomes = [future.result(timeout=120) for future in [pool.submit(attempt, i) for i in range(6)]]
+        self.assertEqual(sorted(outcomes), [False] * 5 + [True])
+        self.assertEqual([row.email for row in self.account_rows()], ["race@example.com"])
+
+    def test_a_rolled_back_registration_leaves_no_account_and_the_email_stays_free(self) -> None:
+        with self.Session() as session:
+            self.assertTrue(register_account(session, email="r@example.com", display_name="R", password=self.GOOD_PASSWORD))
+            session.rollback()
+        self.assertEqual(self.account_rows(), [])
+        with self.Session() as session:
+            self.assertTrue(register_account(session, email="r@example.com", display_name="R", password=self.GOOD_PASSWORD))
+            session.commit()
+
+    def test_inactive_accounts_cannot_sign_in_and_nothing_locks_them_out(self) -> None:
+        with self.http_client() as client:
+            client.post("/auth/register", json=self.register_payload(email="gone@example.com"))
+            with self.Session() as session:
+                session.execute(text("UPDATE users SET status = 'INACTIVE' WHERE email = 'gone@example.com'"))
+                session.commit()
+            for _ in range(8):
+                response = client.post("/auth/login", json={"email": "gone@example.com", "password": self.GOOD_PASSWORD})
+                self.assertEqual(response.status_code, 401)
+            with self.Session() as session:
+                session.execute(text("UPDATE users SET status = 'ACTIVE' WHERE email = 'gone@example.com'"))
+                session.commit()
+            ok = client.post("/auth/login", json={"email": "GONE@example.com", "password": self.GOOD_PASSWORD})
+            self.assertEqual(ok.status_code, 200)
+
+    def test_repeated_wrong_passwords_never_lock_a_valid_account(self) -> None:
+        with self.http_client() as client:
+            client.post("/auth/register", json=self.register_payload(email="steady@example.com"))
+            for _ in range(12):
+                wrong = client.post("/auth/login", json={"email": "steady@example.com", "password": "Wrong-pass1"})
+                self.assertEqual(wrong.status_code, 401)
+            ok = client.post("/auth/login", json={"email": "steady@example.com", "password": self.GOOD_PASSWORD})
+            self.assertEqual(ok.status_code, 200)
+        with self.engine.connect() as connection:
+            tables = set(connection.execute(text(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")).scalars())
+        self.assertNotIn("account_login_throttles", tables)
+
+    def test_registration_migration_backfills_names_and_refuses_duplicates(self) -> None:
+        """0005 applied to a database built by 0001 to 0004, in its own temporary schema."""
+        schema = f"traza_it_{uuid4().hex}"
+        with self.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        engine = create_engine(self.url, connect_args={"options": f"-csearch_path={schema}"})
+        self.addCleanup(engine.dispose)
+        self.addCleanup(self._drop_schema, schema)
+        with engine.begin() as connection:
+            self.assertEqual(connection.execute(text("SELECT current_database(), current_schema()")).one(), ("traza_test", schema))
+            with Operations.context(MigrationContext.configure(connection)):
+                for name in ("0001_initial_schema.py", "0002_postgresql_triggers.py", "0003_rbac.py", "0004_lifecycle.py"):
+                    self.load_revision(name).upgrade()
+            connection.execute(text("INSERT INTO users (id, email, password_hash, status) VALUES "
+                                    "(gen_random_uuid(), 'maria@example.com', 'h', 'ACTIVE'), "
+                                    "(gen_random_uuid(), '@odd.example', 'h', 'ACTIVE')"))
+            connection.execute(text("INSERT INTO users (id, email, password_hash, status) VALUES "
+                                    "(gen_random_uuid(), 'Dup@Example.com', 'h', 'ACTIVE'), "
+                                    "(gen_random_uuid(), 'dup@example.com ', 'h', 'ACTIVE')"))
+        with self.assertRaisesRegex(Exception, "no data was changed"):
+            with engine.begin() as connection:
+                with Operations.context(MigrationContext.configure(connection)):
+                    self.load_revision("0005_accounts.py").upgrade()
+        with engine.connect() as connection:
+            columns = set(connection.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users'")).scalars())
+            self.assertNotIn("display_name", columns)
+            self.assertEqual(connection.execute(text("SELECT count(*) FROM users")).scalar_one(), 4)
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM users WHERE email LIKE 'dup%' OR email LIKE 'Dup%'"))
+            with Operations.context(MigrationContext.configure(connection)):
+                self.load_revision("0005_accounts.py").upgrade()
+        with engine.connect() as connection:
+            names = dict(connection.execute(text("SELECT email, display_name FROM users")).all())
+            self.assertEqual(names, {"maria@example.com": "maria", "@odd.example": "User"})
+            indexes = set(connection.execute(text(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")).scalars())
+            self.assertIn("uq_users_email_normalized", indexes)
+
+    def load_revision(self, filename: str):
+        path = os.path.join(BACKEND_ROOT, "migrations", "versions", filename)
+        spec = importlib.util.spec_from_file_location(os.path.splitext(filename)[0], path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _drop_schema(self, schema: str) -> None:
+        with self.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
 
 
 if __name__ == "__main__":

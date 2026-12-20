@@ -10,6 +10,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_operator_principal
+from app.api.errors import RedactedValidationRoute, database_http_error
+from app.db.postgresql_integrity import CAPACITY_CONSTRAINT
 from app.db.session import get_db
 from app.services.operator_authentication import (
     OperatorPrincipal,
@@ -20,7 +22,7 @@ from app.services.operator_authentication import (
 )
 from app.services.production import register_contribution
 
-router = APIRouter(tags=["operator-production"])
+router = APIRouter(tags=["operator-production"], route_class=RedactedValidationRoute)
 
 
 class OperatorLoginRequest(BaseModel):
@@ -119,7 +121,17 @@ def create_contribution(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DBAPIError as exc:
         _keep_session_for_retry(db, principal)
-        raise HTTPException(status_code=409, detail="Contribution conflicts with production capacity") from exc
+        diag = getattr(exc.orig, "diag", None)
+        if getattr(diag, "constraint_name", None) == CAPACITY_CONSTRAINT:
+            raise HTTPException(
+                status_code=409, detail="Contribution conflicts with production capacity"
+            ) from exc
+        # Other deliberate rejections keep their own answer; anything else is a 500.
+        raise database_http_error(
+            exc,
+            forbidden="Operator or terminal is inactive",
+            conflict="Contribution is not accepted in the current state",
+        ) from exc
     return {
         "id": str(contribution.id),
         "operation_variant_id": str(contribution.operation_variant_id),

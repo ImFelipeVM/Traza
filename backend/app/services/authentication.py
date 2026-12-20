@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.auth import AuthSession
@@ -75,7 +75,13 @@ _DUMMY_PASSWORD_HASH = hash_password("traza-invalid-login-sentinel")
 
 
 def authenticate_user(session: Session, *, email: str, password: str) -> User | None:
-    user = session.scalar(select(User).where(User.email == email.strip()))
+    # Accounts are unique ignoring case (uq_users_email_normalized), so the lookup is too.
+    if "\x00" in email or "\x00" in password:
+        verify_password("x", _DUMMY_PASSWORD_HASH)  # PostgreSQL cannot store NUL characters
+        return None
+    user = session.scalar(
+        select(User).where(func.lower(func.btrim(User.email)) == email.strip().lower())
+    )
     candidate = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
     valid = verify_password(password, candidate)
     if user is None or not valid or user.status != "ACTIVE":

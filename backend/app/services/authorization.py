@@ -9,7 +9,8 @@ from app.models.identity import Membership, Permission, Role, RolePermission, Us
 
 
 def require_factory_permission(
-    session: Session, *, actor_user_id: UUID, factory_id: UUID, permission_code: str
+    session: Session, *, actor_user_id: UUID, factory_id: UUID, permission_code: str,
+    lock: bool = True,
 ) -> None:
     """Require an active membership with a permission granted by its factory role.
 
@@ -17,8 +18,14 @@ def require_factory_permission(
     Factory looks like a nonexistent one, and PermissionError for a member whose
     role lacks the permission. The Owner role holds every permission, including
     permissions added in the future, without any RolePermission rows.
+
+    A write keeps ``lock``: the membership stays locked until commit, so it cannot
+    be revoked half way. A read passes ``lock=False`` and blocks nobody.
     """
-    owner_membership = session.scalar(
+    def locking(statement):
+        return statement.with_for_update(of=Membership) if lock else statement
+
+    owner_membership = session.scalar(locking(
         select(Membership)
         .join(User, User.id == Membership.user_id)
         .join(
@@ -32,11 +39,10 @@ def require_factory_permission(
             User.status == "ACTIVE",
             Role.system_key == "OWNER",
         )
-        .with_for_update(of=Membership)
-    )
+    ))
     if owner_membership is not None:
         return
-    membership = session.scalar(
+    membership = session.scalar(locking(
         select(Membership)
         .join(
             RolePermission,
@@ -51,8 +57,7 @@ def require_factory_permission(
             User.status == "ACTIVE",
             Permission.code == permission_code,
         )
-        .with_for_update(of=Membership)
-    )
+    ))
     if membership is not None:
         return
     member = session.scalar(

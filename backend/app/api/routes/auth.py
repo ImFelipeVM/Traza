@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_principal
+from app.api.errors import RedactedValidationRoute
 from app.db.session import get_db
 from app.models.identity import User
 from app.services.authentication import (
@@ -18,7 +19,7 @@ from app.services.authentication import (
     revoke_session,
 )
 
-router = APIRouter(prefix="/auth", tags=["authentication"])
+router = APIRouter(prefix="/auth", tags=["authentication"], route_class=RedactedValidationRoute)
 
 
 class LoginRequest(BaseModel):

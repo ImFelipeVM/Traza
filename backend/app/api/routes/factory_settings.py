@@ -27,9 +27,10 @@ router = APIRouter(prefix="/factories/{factory_id}", tags=["factory-settings"])
 
 
 class CadenceInput(BaseModel):
-    unit: Literal["DAY", "WEEK", "MONTH"]
-    interval: int = Field(ge=1, strict=True)
-    anchor_date: date
+    unit: Literal["DAY", "WEEK", "MONTH", "SEMI_MONTH"]
+    # Which fields each unit needs is validated by the cadence service.
+    interval: int | None = Field(default=None, ge=1, strict=True)
+    anchor_date: date | None = None
 
 
 class FactoryCadenceUpdate(BaseModel):
@@ -49,6 +50,7 @@ def _authorize_settings(db: Session, principal: AuthenticatedPrincipal, factory_
             actor_user_id=principal.user_id,
             factory_id=factory_id,
             permission_code="factory.settings.manage",
+            lock=False,  # only the cadence-period read uses this
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Factory not found") from exc
@@ -70,8 +72,8 @@ def update_factory_cadence(
             factory_id=factory_id,
             actor_user_id=principal.user_id,
             timezone_name=payload.timezone_name,
-            production_cut_cadence=payload.production_cut_cadence.model_dump(mode="json"),
-            payment_cadence=payload.payment_cadence.model_dump(mode="json"),
+            production_cut_cadence=payload.production_cut_cadence.model_dump(mode="json", exclude_none=True),
+            payment_cadence=payload.payment_cadence.model_dump(mode="json", exclude_none=True),
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Factory not found") from exc

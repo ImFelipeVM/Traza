@@ -34,10 +34,13 @@ MEMBERSHIPS_MANAGE = "memberships.manage"
 _NOT_FOUND = "Factory not found"
 
 
-def _authorize_permission(session: Session, actor_user_id: UUID, factory_id: UUID, code: str) -> None:
+def _authorize_permission(
+    session: Session, actor_user_id: UUID, factory_id: UUID, code: str, *, lock: bool = True
+) -> None:
     """LookupError for non-members, PermissionError for members without the permission."""
     require_factory_permission(
-        session, actor_user_id=actor_user_id, factory_id=factory_id, permission_code=code
+        session, actor_user_id=actor_user_id, factory_id=factory_id, permission_code=code,
+        lock=lock,
     )
 
 
@@ -176,9 +179,13 @@ def set_membership_status(
     reason: str,
 ) -> Membership:
     reason = _clean_reason(reason)
-    _authorize_permission(session, actor_user_id, factory_id, MEMBERSHIPS_MANAGE)
+    # No locks yet. Locking the actor's own membership before the mutex let two
+    # Owners deactivating each other wait on one another forever.
+    # Lock order: Owner role (mutex) -> actor's membership -> target membership.
+    _authorize_permission(session, actor_user_id, factory_id, MEMBERSHIPS_MANAGE, lock=False)
     # Same mutex as role changes, so Owner-affecting changes are serialized.
     _lock_owner_role(session, factory_id)
+    # Again under the mutex: the actor may have been deactivated while waiting.
     _authorize_permission(session, actor_user_id, factory_id, MEMBERSHIPS_MANAGE)
     membership = session.scalar(
         select(Membership)

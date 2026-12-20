@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, String, Text, UniqueConstraint, text
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
@@ -18,6 +18,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_audit_logs_id_factory"),
+        # Preventive: a Factory's history in time order. No endpoint reads it yet.
+        Index("ix_audit_logs_factory_created", "factory_id", "created_at"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_audit_logs_factory", ondelete="RESTRICT"
         ),

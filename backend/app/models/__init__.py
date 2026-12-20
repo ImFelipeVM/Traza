@@ -12,6 +12,7 @@ from app.models.compensation import (
     CompensationStatementItem,
     Payment,
 )
+from app.models.factory_creation import FactoryCreationRequest
 from app.models.identity import (
     Factory,
     Membership,
@@ -46,6 +47,7 @@ __all__ = [
     "CompensationStatementItem",
     "Contribution",
     "Factory",
+    "FactoryCreationRequest",
     "Membership",
     "Notification",
     "OperatorAuthThrottle",

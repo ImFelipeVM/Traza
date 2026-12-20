@@ -1,11 +1,25 @@
 """Translation of deliberate PostgreSQL trigger rejections into HTTP errors."""
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 # PostgreSQL reports this routine for errors raised by a PL/pgSQL RAISE, as
 # opposed to, for example, a missing table GRANT, which must stay a 500.
 _RAISED_BY_TRIGGER = "exec_stmt_raise"
+# What our triggers raise on purpose: a broken rule, a missing reference or a
+# record that may no longer change.
+_TRIGGER_CONFLICTS = {"23514", "23503", "55000"}
+# Constraints a legitimate request can run into, for example by losing a race.
+# Any other violation is a defect and must surface as a server error.
+EXPECTED_CONFLICT_CONSTRAINTS = frozenset({
+    "uq_roles_factory_lower_name",
+    "uq_role_permissions_pair",
+    "fk_memberships_role_factory",
+})
 
 
 def database_http_error(exc: DBAPIError, *, forbidden: str, conflict: str) -> HTTPException:
@@ -15,6 +29,33 @@ def database_http_error(exc: DBAPIError, *, forbidden: str, conflict: str) -> HT
     sqlstate = getattr(exc.orig, "sqlstate", None)
     if raised and sqlstate == "42501":
         return HTTPException(status_code=403, detail=forbidden)
-    if isinstance(exc, IntegrityError) or (raised and sqlstate == "55000"):
+    expected = (
+        isinstance(exc, IntegrityError)
+        and getattr(diag, "constraint_name", None) in EXPECTED_CONFLICT_CONSTRAINTS
+    )
+    if expected or (raised and sqlstate in _TRIGGER_CONFLICTS):
         return HTTPException(status_code=409, detail=conflict)
     raise exc
+
+
+class RedactedValidationRoute(APIRoute):
+    """Route class whose 422 answers never repeat what the client sent.
+
+    FastAPI's default validation error carries the offending ``input``; on the
+    sign-in and registration routes that can be the password in clear text.
+    """
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as error:
+                safe = [
+                    {key: value for key, value in item.items() if key not in ("input", "ctx", "url")}
+                    for item in error.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": jsonable_encoder(safe)})
+
+        return handler

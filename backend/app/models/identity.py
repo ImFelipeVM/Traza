@@ -26,10 +26,15 @@ from app.db.base import Base
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("email", name="uq_users_email"),)
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint("btrim(display_name) <> ''", name="ck_users_display_name_not_blank"),
+        Index("uq_users_email_normalized", text("lower(btrim(email))"), unique=True),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -63,6 +68,8 @@ class Factory(Base):
         CheckConstraint("operator_session_idle_seconds > 0", name="ck_factories_operator_session_idle_positive"),
         CheckConstraint("jsonb_typeof(production_cut_cadence) = 'object'", name="ck_factories_cut_cadence_object"),
         CheckConstraint("jsonb_typeof(payment_cadence) = 'object'", name="ck_factories_payment_cadence_object"),
+        CheckConstraint(r"name ~ '\S'", name="ck_factories_name_not_blank"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="ck_factories_status"),
         Index("ix_factories_timezone_name", "timezone_name"),
     )
 
@@ -170,6 +177,9 @@ class Membership(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "factory_id", name="uq_memberships_user_factory"),
         UniqueConstraint("id", "factory_id", name="uq_memberships_id_factory"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="ck_memberships_status"),
+        # Listing a Factory's members and the last-Owner checks filter by factory_id first.
+        Index("ix_memberships_factory_role", "factory_id", "role_id"),
         ForeignKeyConstraint(
             ["user_id"], ["users.id"], name="fk_memberships_user", ondelete="RESTRICT"
         ),

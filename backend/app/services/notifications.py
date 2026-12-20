@@ -10,15 +10,17 @@ from app.models.notifications import Notification
 
 
 def _require_active_membership(
-    session: Session, *, recipient_user_id: UUID, factory_id: UUID
+    session: Session, *, recipient_user_id: UUID, factory_id: UUID, lock: bool
 ) -> None:
-    membership = session.scalar(
-        select(Membership.id).where(
-            Membership.user_id == recipient_user_id,
-            Membership.factory_id == factory_id,
-            Membership.status == "ACTIVE",
-        ).with_for_update(read=True)
+    """A write locks the membership so it cannot be revoked half way; a read does not."""
+    statement = select(Membership.id).where(
+        Membership.user_id == recipient_user_id,
+        Membership.factory_id == factory_id,
+        Membership.status == "ACTIVE",
     )
+    if lock:
+        statement = statement.with_for_update(read=True)
+    membership = session.scalar(statement)
     if membership is None:
         raise LookupError("Factory not found")
 
@@ -29,7 +31,7 @@ def list_recipient_notifications(
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     _require_active_membership(
-        session, recipient_user_id=recipient_user_id, factory_id=factory_id
+        session, recipient_user_id=recipient_user_id, factory_id=factory_id, lock=False
     )
     return list(
         session.scalars(
@@ -52,7 +54,7 @@ def mark_recipient_notification_read(
     factory_id: UUID,
 ) -> Notification:
     _require_active_membership(
-        session, recipient_user_id=recipient_user_id, factory_id=factory_id
+        session, recipient_user_id=recipient_user_id, factory_id=factory_id, lock=True
     )
     notification = session.scalar(
         select(Notification)

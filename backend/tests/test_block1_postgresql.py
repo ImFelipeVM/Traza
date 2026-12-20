@@ -107,6 +107,9 @@ class Block1PostgreSQLTests(unittest.TestCase):
             load_revision("0002_postgresql_triggers.py").upgrade()
             load_revision("0003_rbac.py").upgrade()
             load_revision("0004_lifecycle.py").upgrade()
+            load_revision("0005_accounts.py").upgrade()
+            load_revision("0006_factory_creation.py").upgrade()
+            load_revision("0007_hardening.py").upgrade()
 
     def _roll_back(self) -> None:
         if self.transaction.is_active:
@@ -173,7 +176,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
             Factory(id=ids["factory"], name="F", status="ACTIVE", timezone_name="America/Bogota",
                     production_cut_cadence=CADENCE, payment_cadence=CADENCE,
                     operator_session_idle_seconds=300),
-            User(id=ids["user"], email=f"{ids['user']}@example.test", password_hash="x",
+            User(id=ids["user"], email=f"{ids['user']}@example.test", display_name="Test", password_hash="x",
                  status="ACTIVE"),
         )
         add(Role(id=ids["role"], factory_id=ids["factory"], name="Owner"))
@@ -325,6 +328,9 @@ class Block1MembershipTimestampTests(unittest.TestCase):
                 load_revision("0002_postgresql_triggers.py").upgrade()
                 load_revision("0003_rbac.py").upgrade()
                 load_revision("0004_lifecycle.py").upgrade()
+                load_revision("0005_accounts.py").upgrade()
+                load_revision("0006_factory_creation.py").upgrade()
+                load_revision("0007_hardening.py").upgrade()
 
     @contextmanager
     def transaction(self):
@@ -348,7 +354,7 @@ class Block1MembershipTimestampTests(unittest.TestCase):
                     Factory(id=factory, name="F", status="ACTIVE", timezone_name="America/Bogota",
                             production_cut_cadence=CADENCE, payment_cadence=CADENCE,
                             operator_session_idle_seconds=300),
-                    User(id=user, email=f"{user}@example.test", password_hash="x",
+                    User(id=user, email=f"{user}@example.test", display_name="Test", password_hash="x",
                          status="ACTIVE"),
                 ])
                 session.flush()
