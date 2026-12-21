@@ -6,6 +6,24 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
+MEMBERSHIP_ORIGIN_SETTING = "traza.membership_origin"
+MEMBERSHIP_ORIGINS = ("factory_creation", "invitation")
+
+
+def set_membership_origin(session: Session, origin: str) -> None:
+    """Declare, for this transaction only, why a membership is about to be inserted.
+
+    Only backend services call this, with a constant: the value never comes from a
+    request. The ``memberships`` trigger refuses an insert without a valid origin.
+    """
+    if origin not in MEMBERSHIP_ORIGINS:
+        raise ValueError("Unknown membership origin")
+    session.execute(
+        text("SELECT set_config(:name, :origin, true)"),
+        {"name": MEMBERSHIP_ORIGIN_SETTING, "origin": origin},
+    )
+
+
 def set_audit_context(
     session: Session, *, actor_user_id: UUID | None, reason: str | None = None
 ) -> None:

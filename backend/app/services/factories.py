@@ -12,7 +12,7 @@ from sqlalchemy import and_, delete, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.db.audit_context import set_audit_context
+from app.db.audit_context import set_audit_context, set_membership_origin
 from app.models.audit import AuditLog
 from app.models.factory_creation import FactoryCreationRequest
 from app.models.identity import Factory, Membership, Role, User
@@ -155,6 +155,7 @@ def create_factory(
     role = Role(id=uuid4(), factory_id=factory.id, name=OWNER_ROLE_NAME, system_key=OWNER_KEY)
     session.add(role)
     session.flush()
+    set_membership_origin(session, "factory_creation")
     membership = Membership(
         id=uuid4(), user_id=user_id, factory_id=factory.id, role_id=role.id, status="ACTIVE"
     )

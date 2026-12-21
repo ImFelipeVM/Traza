@@ -923,6 +923,46 @@ _FUNCTIONS = (
     END;
     $$
     """,
+    r"""
+    CREATE OR REPLACE FUNCTION traza_guard_membership_origin()
+    RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+        origin text;
+    BEGIN
+        origin := coalesce(current_setting('traza.membership_origin', true), '');
+        IF origin = 'factory_creation' THEN
+            -- Only the first membership of a Factory, and it must hold the Owner role.
+            IF EXISTS (SELECT 1 FROM memberships WHERE factory_id = NEW.factory_id)
+               OR NOT EXISTS (
+                   SELECT 1 FROM roles
+                    WHERE id = NEW.role_id AND factory_id = NEW.factory_id AND system_key = 'OWNER'
+               ) THEN
+                RAISE EXCEPTION 'a Factory creation adds only its first Owner membership'
+                    USING ERRCODE = '23514', CONSTRAINT = 'ck_memberships_origin';
+            END IF;
+            RETURN NEW;
+        ELSIF origin = 'invitation' THEN
+            -- An open, unexpired invitation to this account's e-mail, for this Factory and role.
+            IF NOT EXISTS (
+                SELECT 1
+                  FROM factory_invitations i
+                  JOIN users u ON lower(btrim(u.email)) = i.invited_email
+                 WHERE u.id = NEW.user_id
+                   AND i.factory_id = NEW.factory_id
+                   AND i.role_id = NEW.role_id
+                   AND i.status = 'PENDING'
+                   AND i.expires_at > now()
+            ) THEN
+                RAISE EXCEPTION 'no open invitation allows this membership'
+                    USING ERRCODE = '23514', CONSTRAINT = 'ck_memberships_origin';
+            END IF;
+            RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'a membership is created only by Factory creation or an accepted invitation'
+            USING ERRCODE = '23514', CONSTRAINT = 'ck_memberships_origin';
+    END;
+    $$
+    """,
 )
 
 _TRIGGERS = (
@@ -997,6 +1037,8 @@ _TRIGGERS = (
     "CREATE TRIGGER traza_membership_status_guard BEFORE UPDATE OF status ON memberships FOR EACH ROW EXECUTE FUNCTION traza_guard_membership_status()",
     "DROP TRIGGER IF EXISTS traza_user_active_owner ON users",
     "CREATE TRIGGER traza_user_active_owner AFTER UPDATE OF status ON users FOR EACH ROW EXECUTE FUNCTION traza_require_active_owner_for_user()",
+    "DROP TRIGGER IF EXISTS traza_membership_origin ON memberships",
+    "CREATE TRIGGER traza_membership_origin BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION traza_guard_membership_origin()",
 )
 
 

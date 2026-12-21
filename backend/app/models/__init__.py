@@ -21,6 +21,7 @@ from app.models.identity import (
     RolePermission,
     User,
 )
+from app.models.invitations import FactoryInvitation
 from app.models.notifications import Notification
 from app.models.operator_auth import OperatorAuthThrottle
 from app.models.production import (
@@ -48,6 +49,7 @@ __all__ = [
     "Contribution",
     "Factory",
     "FactoryCreationRequest",
+    "FactoryInvitation",
     "Membership",
     "Notification",
     "OperatorAuthThrottle",

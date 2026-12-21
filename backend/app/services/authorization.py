@@ -23,7 +23,10 @@ def require_factory_permission(
     be revoked half way. A read passes ``lock=False`` and blocks nobody.
     """
     def locking(statement):
-        return statement.with_for_update(of=Membership) if lock else statement
+        # FOR NO KEY UPDATE: still blocks any change or revocation of the membership, but
+        # not the key-share lock other rows take when they reference it (a notification
+        # or an audit entry), which FOR UPDATE turned into deadlocks.
+        return statement.with_for_update(of=Membership, key_share=True) if lock else statement
 
     owner_membership = session.scalar(locking(
         select(Membership)

@@ -160,6 +160,12 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
             if tuple(target) != ("traza_test", schema):
                 raise RuntimeError("Refusing to create tables outside the temporary test schema")
             Base.metadata.create_all(self.engine)
+            if not getattr(self, "enforce_membership_origin", False):
+                # Most fixtures insert memberships directly. The guard that forbids it
+                # lives only in this temporary schema's copy: production keeps it, and
+                # the tests of invitations turn it back on with the flag above.
+                with self.engine.begin() as conn:
+                    conn.execute(text("DROP TRIGGER IF EXISTS traza_membership_origin ON memberships"))
         except Exception:
             self.engine.dispose()
             with self.admin_engine.connect().execution_options(

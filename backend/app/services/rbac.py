@@ -346,6 +346,11 @@ def delete_role(
     )
     if in_use:
         raise ConflictError("The role still has members; change their role first")
+    from app.services.invitations import revoke_pending_for_role
+
+    revoke_pending_for_role(
+        session, actor_user_id=actor_user_id, factory_id=factory_id, role_id=role.id, reason=reason
+    )
     # Core DELETE: the database cascades the permission rows and the trigger audits
     # the Role together with the permission codes it held.
     session.execute(delete(Role).where(Role.id == role.id))

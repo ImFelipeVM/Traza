@@ -43,6 +43,7 @@ class ModelMetadataTests(unittest.TestCase):
                 "operator_sessions",
                 "factories",
                 "factory_creation_requests",
+                "factory_invitations",
                 "memberships",
                 "roles",
                 "permissions",
