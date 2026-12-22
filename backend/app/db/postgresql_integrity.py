@@ -7,6 +7,8 @@ against a deployed schema.
 
 from sqlalchemy import DDL, MetaData, event
 
+from app.db import operator_guards
+
 
 # Name the capacity trigger reports, so the API can tell it from other rejections.
 CAPACITY_CONSTRAINT = "ck_contributions_capacity"
@@ -965,6 +967,8 @@ _FUNCTIONS = (
     """,
 )
 
+_FUNCTIONS = _FUNCTIONS + operator_guards.FUNCTIONS
+
 _TRIGGERS = (
     "DROP TRIGGER IF EXISTS traza_batch_variant_parent_lock ON batch_variants",
     "CREATE TRIGGER traza_batch_variant_parent_lock BEFORE INSERT OR UPDATE OR DELETE ON batch_variants FOR EACH ROW EXECUTE FUNCTION traza_lock_batch_variant_parent()",
@@ -1039,7 +1043,7 @@ _TRIGGERS = (
     "CREATE TRIGGER traza_user_active_owner AFTER UPDATE OF status ON users FOR EACH ROW EXECUTE FUNCTION traza_require_active_owner_for_user()",
     "DROP TRIGGER IF EXISTS traza_membership_origin ON memberships",
     "CREATE TRIGGER traza_membership_origin BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION traza_guard_membership_origin()",
-)
+) + operator_guards.TRIGGERS
 
 
 def _factory_barrier_statements(metadata: MetaData) -> list[str]:

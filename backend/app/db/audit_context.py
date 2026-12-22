@@ -41,3 +41,22 @@ def set_audit_context(
         text("SELECT set_config('traza.reason', :reason, true)"),
         {"reason": reason or ""},
     )
+
+
+OPERATOR_ORIGIN_SETTING = "traza.operator_origin"
+OPERATOR_ORIGINS = ("activation", "reset", "key_rotation")
+
+
+def set_operator_origin(session: Session, origin: str) -> None:
+    """Declare, for this transaction only, why an Operator's code or PIN is about to change.
+
+    Only backend services call this, with a constant. The ``operators`` trigger refuses a
+    change of the stored code or PIN without a matching origin, and refuses replacing
+    one PIN hash with another under any origin.
+    """
+    if origin not in OPERATOR_ORIGINS:
+        raise ValueError("Unknown Operator origin")
+    session.execute(
+        text("SELECT set_config(:name, :origin, true)"),
+        {"name": OPERATOR_ORIGIN_SETTING, "origin": origin},
+    )

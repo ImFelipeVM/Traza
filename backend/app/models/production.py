@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -27,7 +28,7 @@ class Operator(Base):
     __tablename__ = "operators"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_operators_id_factory"),
-        UniqueConstraint("factory_id", "operator_code", name="uq_operators_factory_code"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="ck_operators_status"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_operators_factory", ondelete="RESTRICT"
         ),
@@ -35,9 +36,14 @@ class Operator(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    operator_code: Mapped[str] = mapped_column(String, nullable=False)
+    # The code is stored encrypted (nonce || ciphertext || tag) with the id of the key
+    # that sealed it. Its keyed lookup digest lives in ``operator_codes``, which also
+    # keeps every retired code's digest so none is ever assigned again.
+    code_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    code_enc_key_id: Mapped[str] = mapped_column(String, nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
-    pin_hash: Mapped[str] = mapped_column(String, nullable=False)
+    # Empty while the account is pending activation (the Operator has no PIN yet).
+    pin_hash: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -65,6 +71,9 @@ class Terminal(Base):
     __tablename__ = "terminals"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_terminals_id_factory"),
+        UniqueConstraint("credential_hash", name="uq_terminals_credential_hash"),
+        UniqueConstraint("factory_id", "name", name="uq_terminals_factory_name"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="ck_terminals_status"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_terminals_factory", ondelete="RESTRICT"
         ),

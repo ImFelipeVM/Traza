@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     UniqueConstraint,
     text,
@@ -67,6 +68,11 @@ class OperatorSession(Base):
             ondelete="RESTRICT",
         ),
         Index("ix_operator_sessions_expiry", "expires_at"),
+        # A shared Terminal serves one Operator at a time: signing in revokes the previous session.
+        Index(
+            "uq_operator_sessions_terminal_open", "terminal_id", unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -74,6 +80,8 @@ class OperatorSession(Base):
     operator_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     terminal_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Copied from the Factory by a trigger at insert time, under the Factory write barrier.
+    factory_epoch: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

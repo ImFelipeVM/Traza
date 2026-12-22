@@ -66,6 +66,10 @@ class Factory(Base):
     __table_args__ = (
         CheckConstraint("btrim(timezone_name) <> ''", name="ck_factories_timezone_not_empty"),
         CheckConstraint("operator_session_idle_seconds > 0", name="ck_factories_operator_session_idle_positive"),
+        CheckConstraint(
+            "operator_session_idle_seconds BETWEEN 1 AND 3600",
+            name="ck_factories_operator_session_idle_range",
+        ),
         CheckConstraint("jsonb_typeof(production_cut_cadence) = 'object'", name="ck_factories_cut_cadence_object"),
         CheckConstraint("jsonb_typeof(payment_cadence) = 'object'", name="ck_factories_payment_cadence_object"),
         CheckConstraint(r"name ~ '\S'", name="ck_factories_name_not_blank"),
@@ -80,6 +84,11 @@ class Factory(Base):
     production_cut_cadence: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
     payment_cadence: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
     operator_session_idle_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Bumped by a trigger on every status change; an Operator session is valid only while the
+    # epoch it was issued under is still the Factory's one.
+    operator_session_epoch: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

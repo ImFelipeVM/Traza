@@ -34,6 +34,14 @@ MEMBERSHIPS_MANAGE = "memberships.manage"
 _NOT_FOUND = "Factory not found"
 
 
+def _reason_without_control_bytes(reason: str) -> str:
+    """A NUL byte cannot be stored in PostgreSQL text: refuse it as a plain 422, not a 500."""
+    cleaned = _clean_reason(reason)
+    if "\x00" in cleaned:
+        raise ValueError("A reason cannot contain control bytes")
+    return cleaned
+
+
 def _authorize_permission(
     session: Session, actor_user_id: UUID, factory_id: UUID, code: str, *, lock: bool = True
 ) -> None:
@@ -113,7 +121,7 @@ def set_operator_status(
     active: bool,
     reason: str,
 ) -> Operator:
-    reason = _clean_reason(reason)
+    reason = _reason_without_control_bytes(reason)
     _authorize_permission(session, actor_user_id, factory_id, OPERATORS_MANAGE)
     known = session.scalar(
         select(Operator.id).where(Operator.id == operator_id, Operator.factory_id == factory_id)
@@ -146,7 +154,7 @@ def rotate_terminal_credential(
     reason: str,
 ) -> str:
     """Replace the credential and return the new secret. It is not stored anywhere."""
-    reason = _clean_reason(reason)
+    reason = _reason_without_control_bytes(reason)
     _authorize_permission(session, actor_user_id, factory_id, TERMINALS_MANAGE)
     known = session.scalar(
         select(Terminal.id).where(Terminal.id == terminal_id, Terminal.factory_id == factory_id)

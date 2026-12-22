@@ -4,9 +4,9 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
-from sqlalchemy.exc import DBAPIError
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_operator_principal
@@ -17,10 +17,9 @@ from app.services.operator_authentication import (
     OperatorPrincipal,
     authenticate_operator,
     expire_operator_session,
-    issue_operator_session,
-    refresh_operator_session_after_failed_contribution,
+    open_operator_session,
 )
-from app.services.production import register_contribution
+from app.services.production import register_contribution_with_status
 
 router = APIRouter(tags=["operator-production"], route_class=RedactedValidationRoute)
 
@@ -30,13 +29,19 @@ class OperatorLoginRequest(BaseModel):
     operator_code: str = Field(min_length=1, max_length=64)
     pin: str = Field(pattern=r"^[0-9]{4}$")
 
+    @field_validator("operator_code")
+    @classmethod
+    def _no_control_bytes(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Control bytes are not allowed")
+        return value
+
 
 class OperatorSessionResponse(BaseModel):
     access_token: str
     token_type: str = "Bearer"
     expires_at: datetime
     operator_id: UUID
-    operator_code: str
     operator_name: str
 
 
@@ -46,14 +51,8 @@ class ContributionCreate(BaseModel):
 
 
 def _keep_session_for_retry(db: Session, principal: OperatorPrincipal) -> None:
-    """Rollback the failed write, then durably refresh the still-valid session."""
-    session_id = principal.session_id
+    """Undo the failed write. The session stays valid for a retry but is not renewed."""
     db.rollback()
-    try:
-        refresh_operator_session_after_failed_contribution(db, session_id=session_id)
-        db.commit()
-    except DBAPIError:
-        db.rollback()
 
 
 @router.post("/operators/login", response_model=OperatorSessionResponse)
@@ -62,32 +61,64 @@ def operator_login(
     terminal_credential: Annotated[str, Header(alias="X-Terminal-Credential")],
     db: Session = Depends(get_db),
 ) -> OperatorSessionResponse:
-    result = authenticate_operator(
-        db,
-        factory_id=payload.factory_id,
-        operator_code=payload.operator_code,
-        pin=payload.pin,
-        terminal_credential=terminal_credential,
-    )
-    if result.operator is None or result.terminal is None:
-        # Failed PIN counters and the fifth-attempt lockout must commit even
-        # though the public response remains the same for every failure.
+    try:
+        result = authenticate_operator(
+            db,
+            factory_id=payload.factory_id,
+            operator_code=payload.operator_code,
+            pin=payload.pin,
+            terminal_credential=terminal_credential,
+        )
+        if result.operator is None or result.terminal is None:
+            # Failure counters and any lock must commit even though the public
+            # response is the same for every failure.
+            db.commit()
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        operator_id, operator_name = result.operator.id, result.operator.name
+        opened = None
+        for attempt in (1, 2):
+            try:
+                opened = open_operator_session(db, factory_id=payload.factory_id, result=result)
+                break
+            except IntegrityError as exc:
+                # Another sign-in on this Terminal won the race: look again once.
+                db.rollback()
+                constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+                if attempt == 2 or constraint != "uq_operator_sessions_terminal_open":
+                    raise
+        if opened is None:
+            db.rollback()
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        record, token = opened
+        expires_at = record.expires_at
         db.commit()
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    record, token = issue_operator_session(
-        db,
-        factory_id=payload.factory_id,
-        operator_id=result.operator.id,
-        terminal_id=result.terminal.id,
-    )
-    db.commit()
+    except DBAPIError as exc:
+        # The Factory was deactivated half way through: the same refusal as any other.
+        db.rollback()
+        diag = getattr(exc.orig, "diag", None)
+        if (
+            getattr(exc.orig, "sqlstate", None) == "55000"
+            and getattr(diag, "source_function", None) == "exec_stmt_raise"
+        ):
+            raise HTTPException(status_code=401, detail="Invalid credentials") from exc
+        raise
     return OperatorSessionResponse(
         access_token=token,
-        expires_at=record.expires_at,
-        operator_id=result.operator.id,
-        operator_code=result.operator.operator_code,
-        operator_name=result.operator.name,
+        expires_at=expires_at,
+        operator_id=operator_id,
+        operator_name=operator_name,
     )
+
+
+@router.post("/operators/logout", status_code=204)
+def operator_logout(
+    principal: OperatorPrincipal = Depends(get_operator_principal),
+    db: Session = Depends(get_db),
+) -> Response:
+    """End this Terminal's session without registering anything."""
+    expire_operator_session(db, principal=principal)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.post("/operation-variants/{operation_variant_id}/contributions", status_code=201)
@@ -98,7 +129,7 @@ def create_contribution(
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     try:
-        contribution = register_contribution(
+        contribution, created = register_contribution_with_status(
             db,
             factory_id=principal.factory_id,
             operation_variant_id=operation_variant_id,
@@ -107,8 +138,10 @@ def create_contribution(
             terminal_credential_hash=principal.terminal_credential_hash,
             quantity=payload.quantity,
             contribution_id=payload.contribution_id,
+            session_factory_epoch=principal.session.factory_epoch,
         )
-        expire_operator_session(db, principal=principal)
+        if created:
+            expire_operator_session(db, principal=principal)
         db.commit()
     except LookupError as exc:
         _keep_session_for_retry(db, principal)
@@ -138,5 +171,7 @@ def create_contribution(
         "quantity": contribution.quantity,
         "status": contribution.status,
         "registered_at": contribution.registered_at.isoformat(),
-        "session_expired": True,
+        # A repeated request (same identifier, same data) answers like the first one but
+        # leaves the session alone: nothing new was registered.
+        "session_expired": created,
     }

@@ -7,6 +7,7 @@ from app.services.compensation import register_adjustment, register_payment, tra
 from app.services.production import (
     correct_contribution,
     register_contribution,
+    register_contribution_with_status,
     withdraw_contribution,
 )
 from app.services.notifications import mark_recipient_notification_read
@@ -46,7 +47,17 @@ class ServiceInputValidationTests(unittest.TestCase):
                     operator_id=uuid4(),
                     terminal_id=uuid4(),
                     terminal_credential_hash="hash",
-                    quantity=quantity,
+                    quantity=quantity, session_factory_epoch=0,
+                )
+        self.session.scalar.assert_not_called()
+
+    def test_the_session_epoch_cannot_be_left_out(self) -> None:
+        for function in (register_contribution, register_contribution_with_status):
+            with self.subTest(function=function.__name__), self.assertRaises(TypeError):
+                function(
+                    self.session, factory_id=uuid4(), operation_variant_id=uuid4(),
+                    operator_id=uuid4(), terminal_id=uuid4(), terminal_credential_hash="hash",
+                    quantity=1,
                 )
         self.session.scalar.assert_not_called()
 
@@ -55,7 +66,7 @@ class ServiceInputValidationTests(unittest.TestCase):
             SimpleNamespace(status="OPEN"),
             SimpleNamespace(status="ACTIVE"),
             SimpleNamespace(status="ACTIVE", revoked_at=None, credential_hash="hash"),
-            SimpleNamespace(status="ACTIVE"),
+            SimpleNamespace(status="ACTIVE", operator_session_epoch=0),
         ]
         register_contribution(
             self.session,
@@ -64,7 +75,7 @@ class ServiceInputValidationTests(unittest.TestCase):
             operator_id=uuid4(),
             terminal_id=uuid4(),
             terminal_credential_hash="hash",
-            quantity=1,
+            quantity=1, session_factory_epoch=0,
         )
 
         statements = [call.args[0] for call in self.session.scalar.call_args_list]

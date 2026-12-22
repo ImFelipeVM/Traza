@@ -1,4 +1,10 @@
-"""Argon2id Operator PIN verification and PostgreSQL-backed lockout tracking."""
+"""Operator sign-in: Argon2id PINs, progressive lockout, one session per Terminal.
+
+Lock order, shared with the lifecycle services: throttle row, the Terminal's login
+advisory lock, sessions, Operator, Terminal. Every lock length and clock reading
+comes from PostgreSQL under the throttle row lock, so concurrent attempts are
+counted once and in order.
+"""
 
 from __future__ import annotations
 
@@ -7,26 +13,53 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.models.identity import Factory, Membership, Role, User
+from app.core.operator_codes import (
+    candidate_code_indexes,
+    normalize_code,
+    unknown_code_fingerprint,
+    unknown_code_tag,
+)
 from app.models.auth import OperatorSession
-from app.models.notifications import Notification
-from app.models.operator_auth import OperatorAuthThrottle
+from app.models.identity import Factory
+from app.models.operator_auth import OperatorAuthEvent, OperatorAuthThrottle, OperatorCode
 from app.models.production import Operator, Terminal
 from app.services.authentication import digest_session_token
+from app.services.notifications import notify_permission_holders
 
+OPERATORS_MANAGE = "operators.manage"
 _PIN_PATTERN = re.compile(r"^[0-9]{4}$")
-_WINDOW = timedelta(minutes=2)
-_LOCKOUT = timedelta(minutes=30)
 _HASHER = PasswordHasher(type=Type.ID)
 _DUMMY_PIN_HASH = _HASHER.hash("0000")
+LOCK_CAP_MINUTES = 24 * 60
+
+
+def lock_minutes(consecutive_failures: int) -> int:
+    """Minutes of lock after this many consecutive failures: 2, 5, 10, 20 ... capped at 24 h.
+
+    1 -> 2 and then 5 * 2^(n-2), so 2 -> 5, 3 -> 10 ... 10 -> 1280 and from the 11th on 1440.
+    """
+    if consecutive_failures <= 0:
+        return 0
+    if consecutive_failures == 1:
+        return 2
+    if consecutive_failures >= 12:
+        return LOCK_CAP_MINUTES
+    return min(5 * 2 ** (consecutive_failures - 2), LOCK_CAP_MINUTES)
+
+
+def describe_duration(minutes: int) -> str:
+    if minutes % 60 == 0 and minutes >= 60:
+        hours = minutes // 60
+        return f"{hours} hour" + ("s" if hours != 1 else "")
+    return f"{minutes} minutes"
 
 
 @dataclass(frozen=True)
@@ -35,6 +68,11 @@ class OperatorAuthenticationResult:
     terminal: Terminal | None
     locked: bool
     newly_locked: bool = False
+    # What T1 verified; T2 checks that nothing changed since.
+    verified_pin_hash: str | None = None
+    credential_hash: str | None = None
+    operator_id: UUID | None = None
+    terminal_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -64,25 +102,30 @@ def verify_operator_pin(pin: str, pin_hash: str) -> bool:
         return False
 
 
+def dummy_pin_verification(pin: str) -> None:
+    """Spend the cost of one verification so every failing path takes alike."""
+    verify_operator_pin(pin if _PIN_PATTERN.fullmatch(pin) else "0000", _DUMMY_PIN_HASH)
+
+
 def issue_terminal_credential() -> tuple[str, str]:
     """Return the one-time raw terminal secret and its stored SHA-256 digest."""
     token = secrets.token_urlsafe(32)
     return token, digest_session_token(token)
 
 
-def _fingerprint(factory_id: UUID, operator_code: str, operator_id: UUID | None) -> str:
-    identity = f"operator:{operator_id}" if operator_id else f"code:{operator_code.strip()}"
-    return hashlib.sha256(f"{factory_id}:{identity}".encode("utf-8")).hexdigest()
+def database_now(session: Session) -> datetime:
+    return session.scalar(select(func.clock_timestamp()))
 
 
-def _load_or_create_throttle(
-    session: Session,
-    *,
-    factory_id: UUID,
-    operator_id: UUID | None,
-    fingerprint: str,
-    now: datetime,
+def operator_fingerprint(factory_id: UUID, operator_id: UUID) -> str:
+    """Throttle key of a known Operator: made of identifiers only, never of the code."""
+    return hashlib.sha256(f"{factory_id}:operator:{operator_id}".encode("utf-8")).hexdigest()
+
+
+def load_throttle(
+    session: Session, *, factory_id: UUID, operator_id: UUID | None, fingerprint: str, now: datetime
 ) -> OperatorAuthThrottle:
+    """The throttle row, created if needed, locked until the transaction ends."""
     session.execute(
         pg_insert(OperatorAuthThrottle)
         .values(
@@ -106,6 +149,7 @@ def _load_or_create_throttle(
             OperatorAuthThrottle.credential_fingerprint == fingerprint,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         raise RuntimeError("Could not acquire Operator authentication throttle")
@@ -114,53 +158,114 @@ def _load_or_create_throttle(
     return row
 
 
-def _notify_factory_owners(
-    session: Session, *, factory_id: UUID, operator_code: str, now: datetime
+def clear_operator_throttle(session: Session, *, factory_id: UUID, operator_id: UUID) -> None:
+    """Forget failures and any lock of one Operator (reset, manual unblock)."""
+    row = load_throttle(
+        session, factory_id=factory_id, operator_id=operator_id,
+        fingerprint=operator_fingerprint(factory_id, operator_id), now=database_now(session),
+    )
+    row.consecutive_failures = 0
+    row.recent_failed_at = []
+    row.locked_until = None
+    row.updated_at = database_now(session)
+
+
+def record_bucket_event(
+    session: Session, *, factory_id: UUID, terminal_id: UUID, kind: str, now: datetime,
+    code_tag: int | None = None,
 ) -> None:
-    owner_ids = session.scalars(
-        select(Membership.user_id)
-        .join(
-            Role,
-            and_(Role.id == Membership.role_id, Role.factory_id == Membership.factory_id),
+    table = OperatorAuthEvent.__table__
+    statement = pg_insert(table).values(
+        id=uuid4(), factory_id=factory_id, terminal_id=terminal_id, kind=kind,
+        occurred_at=now, last_attempt_at=now, attempt_count=1,
+        bucket_hour=now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0),
+        code_tag=code_tag,
+    ).on_conflict_do_update(
+        index_elements=[table.c.factory_id, table.c.terminal_id, table.c.kind, table.c.bucket_hour],
+        index_where=text("bucket_hour IS NOT NULL"),
+        set_={"attempt_count": table.c.attempt_count + 1, "last_attempt_at": now},
+    )
+    session.execute(statement)
+
+
+def _operator_for_code(session: Session, factory_id: UUID, code: str) -> Operator | None:
+    """The Operator whose current code this is. A retired code matches nobody."""
+    digests = [digest for _key_id, digest in candidate_code_indexes(factory_id, code)]
+    operator_id = session.scalar(
+        select(OperatorCode.operator_id).where(
+            OperatorCode.factory_id == factory_id,
+            OperatorCode.code_index.in_(digests),
+            OperatorCode.retired_at.is_(None),
         )
-        .join(User, User.id == Membership.user_id)
-        .where(
-            Membership.factory_id == factory_id,
-            Membership.status == "ACTIVE",
-            User.status == "ACTIVE",
-            Role.system_key == "OWNER",
-        )
-    ).all()
-    session.add_all(
-        Notification(
-            factory_id=factory_id,
-            recipient_user_id=user_id,
-            type="OPERATOR_AUTH_LOCKOUT",
-            title="Operator authentication temporarily locked",
-            message=(
-                f"Repeated invalid PIN attempts placed Operator {operator_code} "
-                "in a 30-minute lockout."
-            ),
-            created_at=now,
-        )
-        for user_id in set(owner_ids)
+    )
+    if operator_id is None:
+        return None
+    return session.scalar(
+        select(Operator).where(Operator.id == operator_id, Operator.factory_id == factory_id)
     )
 
 
-def _record_failed_attempt(
-    row: OperatorAuthThrottle, *, now: datetime
+def _count_attempt_during_lock(
+    session: Session, *, factory_id: UUID, operator: Operator | None, terminal: Terminal,
+    code: str, now: datetime,
+) -> None:
+    """Attempts inside a lock neither count nor extend it; they only raise a counter."""
+    if operator is None:
+        record_bucket_event(
+            session, factory_id=factory_id, terminal_id=terminal.id, kind="UNKNOWN_CODE",
+            now=now, code_tag=unknown_code_tag(factory_id, code),
+        )
+        return
+    lock_event = session.scalar(
+        select(OperatorAuthEvent)
+        .where(
+            OperatorAuthEvent.factory_id == factory_id,
+            OperatorAuthEvent.operator_id == operator.id,
+            OperatorAuthEvent.kind == "LOCK_STARTED",
+        )
+        .order_by(OperatorAuthEvent.occurred_at.desc(), OperatorAuthEvent.id.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if lock_event is not None:
+        lock_event.attempt_count = lock_event.attempt_count + 1
+        lock_event.last_attempt_at = now
+
+
+def _register_failure(
+    session: Session, *, row: OperatorAuthThrottle, factory_id: UUID, operator: Operator | None,
+    terminal: Terminal, code: str, now: datetime,
 ) -> bool:
-    if row.locked_until is not None and row.locked_until > now:
-        return False
-    recent = [attempt for attempt in row.recent_failed_at if now - attempt < _WINDOW]
-    recent.append(now)
-    row.recent_failed_at = recent
-    row.locked_until = None
+    """Count one failure, lock progressively, leave the evidence and notify managers."""
+    row.consecutive_failures = min(row.consecutive_failures + 1, 1000)
+    minutes = lock_minutes(row.consecutive_failures)
+    row.locked_until = now + timedelta(minutes=minutes)
+    row.recent_failed_at = []
     row.updated_at = now
-    if len(recent) >= 5:
-        row.locked_until = now + _LOCKOUT
+    if operator is None:
+        record_bucket_event(
+            session, factory_id=factory_id, terminal_id=terminal.id, kind="UNKNOWN_CODE",
+            now=now, code_tag=unknown_code_tag(factory_id, code),
+        )
         return True
-    return False
+    session.add(OperatorAuthEvent(
+        id=uuid4(), factory_id=factory_id, operator_id=operator.id, terminal_id=terminal.id,
+        kind="LOCK_STARTED", occurred_at=now, last_attempt_at=now, attempt_count=1,
+        consecutive_failures=row.consecutive_failures, lock_seconds=minutes * 60,
+    ))
+    notify_permission_holders(
+        session,
+        factory_id=factory_id,
+        permission_code=OPERATORS_MANAGE,
+        type="OPERATOR_AUTH_LOCKOUT",
+        title="Operator authentication temporarily locked",
+        message=(
+            f"Operator {operator.name} is locked for {describe_duration(minutes)} after an "
+            f"incorrect PIN on terminal {terminal.name}."
+        ),
+        now=now,
+    )
+    return True
 
 
 def authenticate_operator(
@@ -172,71 +277,145 @@ def authenticate_operator(
     terminal_credential: str,
     now: datetime | None = None,
 ) -> OperatorAuthenticationResult:
-    """Authenticate an active Operator through a same-Factory Terminal.
+    """Authenticate an active, activated Operator through a same-Factory Terminal.
 
-    The caller must commit failed attempts before returning a generic 401 so the
-    counter/lockout and owner notification survive failed authentication.
+    The caller commits what this wrote (the counters and the lock) before answering the
+    generic 401, whatever the failure. A pending account, a retired code, an unknown
+    code and a wrong PIN are indistinguishable from outside.
     """
-    current_time = now or datetime.now(timezone.utc)
     if len(terminal_credential) != 43 or not terminal_credential.isascii():
         return OperatorAuthenticationResult(None, None, False)
     factory_status = session.scalar(select(Factory.status).where(Factory.id == factory_id))
     if factory_status != "ACTIVE":
         # Same cost and answer as a wrong PIN, but nothing is written or counted.
-        verify_operator_pin(pin if _PIN_PATTERN.fullmatch(pin) else "0000", _DUMMY_PIN_HASH)
+        dummy_pin_verification(pin)
         return OperatorAuthenticationResult(None, None, False)
+    credential_hash = digest_session_token(terminal_credential)
     terminal = session.scalar(
         select(Terminal).where(
             Terminal.factory_id == factory_id,
-            Terminal.credential_hash == digest_session_token(terminal_credential),
+            Terminal.credential_hash == credential_hash,
             Terminal.status == "ACTIVE",
             Terminal.revoked_at.is_(None),
         )
     )
     if terminal is None:
+        dummy_pin_verification(pin)
         return OperatorAuthenticationResult(None, None, False)
 
-    normalized_code = operator_code.strip()
-    operator = session.scalar(
-        select(Operator).where(
-            Operator.factory_id == factory_id,
-            Operator.operator_code == normalized_code,
-        )
+    code = normalize_code(operator_code)
+    operator = _operator_for_code(session, factory_id, code)
+    if operator is not None and (operator.status != "ACTIVE" or operator.pin_hash is None):
+        # A pending or inactive account has no PIN to guess: the attempt is counted like one
+        # with an unknown code, so it neither locks the Operator nor warns anyone, and the
+        # Operator's own counters stay clean for the day the account is activated.
+        operator = None
+    fingerprint = (
+        operator_fingerprint(factory_id, operator.id)
+        if operator is not None
+        else unknown_code_fingerprint(factory_id, code)
     )
-    fingerprint = _fingerprint(
-        factory_id, normalized_code, operator.id if operator is not None else None
-    )
-    throttle = _load_or_create_throttle(
+    row = load_throttle(
         session,
         factory_id=factory_id,
         operator_id=operator.id if operator is not None else None,
         fingerprint=fingerprint,
-        now=current_time,
+        now=now or database_now(session),
     )
-    if throttle.locked_until is not None and throttle.locked_until > current_time:
-        # Keep the locked and unlocked paths close in cost so a valid terminal
-        # cannot use timing to distinguish a locked Operator code.
-        dummy_pin = pin if _PIN_PATTERN.fullmatch(pin) else "0000"
-        verify_operator_pin(dummy_pin, _DUMMY_PIN_HASH)
+    current_time = now or database_now(session)
+    if row.locked_until is not None and row.locked_until > current_time:
+        dummy_pin_verification(pin)
+        _count_attempt_during_lock(
+            session, factory_id=factory_id, operator=operator, terminal=terminal,
+            code=code, now=current_time,
+        )
         return OperatorAuthenticationResult(None, terminal, True)
 
-    pin_hash = operator.pin_hash if operator is not None else _DUMMY_PIN_HASH
-    pin_valid = verify_operator_pin(pin, pin_hash)
-    if operator is not None and operator.status == "ACTIVE" and pin_valid:
-        throttle.recent_failed_at = []
-        throttle.locked_until = None
-        throttle.updated_at = current_time
-        return OperatorAuthenticationResult(operator, terminal, False)
-
-    newly_locked = _record_failed_attempt(throttle, now=current_time)
-    if newly_locked and operator is not None:
-        _notify_factory_owners(
-            session,
-            factory_id=factory_id,
-            operator_code=normalized_code,
-            now=current_time,
+    verified_hash = operator.pin_hash if operator is not None else None
+    pin_valid = verify_operator_pin(pin, verified_hash or _DUMMY_PIN_HASH)
+    if operator is not None and operator.status == "ACTIVE" and verified_hash and pin_valid:
+        # T1 ends here: the PIN was right, so the counters are clean and that is committed
+        # on its own. Opening the session is a second, separate transaction (T2).
+        row.consecutive_failures = 0
+        row.recent_failed_at = []
+        row.locked_until = None
+        row.updated_at = current_time
+        result = OperatorAuthenticationResult(
+            operator, terminal, False, verified_pin_hash=verified_hash,
+            credential_hash=credential_hash, operator_id=operator.id, terminal_id=terminal.id,
         )
-    return OperatorAuthenticationResult(None, terminal, newly_locked, newly_locked)
+        session.commit()
+        return result
+
+    _register_failure(
+        session, row=row, factory_id=factory_id, operator=operator, terminal=terminal,
+        code=code, now=current_time,
+    )
+    return OperatorAuthenticationResult(None, terminal, True, True)
+
+
+def open_operator_session(
+    session: Session, *, factory_id: UUID, result: OperatorAuthenticationResult,
+    now: datetime | None = None,
+) -> tuple[OperatorSession, str] | None:
+    """T2: lock, check again that nothing changed since the PIN was verified, sign in.
+
+    Locks in the shared order: the Terminal's open sessions, the Operator, the Terminal.
+    A change in between (deactivation, reset, rotation, a new PIN) is a plain refusal and
+    counts against nobody. Raises IntegrityError on ``uq_operator_sessions_terminal_open``
+    when another sign-in on the same Terminal wins the race: the caller retries once.
+    """
+    operator_id, terminal_id = result.operator_id, result.terminal_id
+    # Locking the Terminal's open sessions does nothing when there are none, so two sign-ins
+    # could both go on to insert. One lock per Terminal, taken before any row lock, makes them
+    # take turns; the partial unique index stays as the last safety net. Never taken while the
+    # code-ledger lock is held, and nobody waits for a row while holding this one for long.
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"operator-terminal-login:{terminal_id}"},
+    )
+    session.scalars(
+        select(OperatorSession.id)
+        .where(OperatorSession.terminal_id == terminal_id, OperatorSession.revoked_at.is_(None))
+        .order_by(OperatorSession.id)
+        .with_for_update()
+    ).all()
+    operator = session.scalar(
+        select(Operator).where(Operator.id == operator_id)
+        .with_for_update(read=True).execution_options(populate_existing=True)
+    )
+    terminal = session.scalar(
+        select(Terminal).where(Terminal.id == terminal_id)
+        .with_for_update(read=True).execution_options(populate_existing=True)
+    )
+    still_valid = (
+        operator is not None
+        and operator.factory_id == factory_id
+        and operator.status == "ACTIVE"
+        and operator.pin_hash is not None
+        and operator.pin_hash == result.verified_pin_hash
+        and terminal is not None
+        and terminal.factory_id == factory_id
+        and terminal.status == "ACTIVE"
+        and terminal.revoked_at is None
+        and terminal.credential_hash == result.credential_hash
+        and session.scalar(select(Factory.status).where(Factory.id == factory_id)) == "ACTIVE"
+    )
+    if not still_valid:
+        return None
+    return issue_operator_session(
+        session, factory_id=factory_id, operator_id=operator_id, terminal_id=terminal_id, now=now
+    )
+
+
+def revoke_terminal_sessions(
+    session: Session, *, terminal_id: UUID, now: datetime | None = None
+) -> None:
+    session.execute(
+        update(OperatorSession)
+        .where(OperatorSession.terminal_id == terminal_id, OperatorSession.revoked_at.is_(None))
+        .values(revoked_at=now or database_now(session))
+    )
 
 
 def issue_operator_session(
@@ -247,10 +426,12 @@ def issue_operator_session(
     terminal_id: UUID,
     now: datetime | None = None,
 ) -> tuple[OperatorSession, str]:
+    """Open the Terminal's session; whoever was signed in there is signed out first."""
     current_time = now or datetime.now(timezone.utc)
     factory = session.get(Factory, factory_id)
     if factory is None:
         raise LookupError("Factory not found")
+    revoke_terminal_sessions(session, terminal_id=terminal_id, now=current_time)
     token = secrets.token_urlsafe(32)
     record = OperatorSession(
         factory_id=factory_id,
@@ -272,6 +453,12 @@ def load_and_touch_operator_session(
     terminal_credential: str,
     now: datetime | None = None,
 ) -> OperatorPrincipal | None:
+    """Load a live session and keep its row locked until the request ends.
+
+    Only a valid action renews the idle clock, and the one action available, a
+    contribution, ends the session. Loading it, or a request that gets rejected,
+    therefore never extends it.
+    """
     current_time = now or datetime.now(timezone.utc)
     if (
         len(token) != 43
@@ -293,17 +480,14 @@ def load_and_touch_operator_session(
         return None
     if (
         record.operator.status != "ACTIVE"
+        or record.operator.pin_hash is None
         or record.terminal.status != "ACTIVE"
         or record.terminal.revoked_at is not None
         or record.terminal.credential_hash != digest_session_token(terminal_credential)
         or record.factory.status != "ACTIVE"
+        or record.factory.operator_session_epoch != record.factory_epoch
     ):
         return None
-    record.last_seen_at = current_time
-    record.expires_at = current_time + timedelta(
-        seconds=record.factory.operator_session_idle_seconds
-    )
-    session.flush()
     return OperatorPrincipal(
         factory_id=record.factory_id,
         operator_id=record.operator_id,
@@ -317,33 +501,6 @@ def load_and_touch_operator_session(
 def expire_operator_session(
     session: Session, *, principal: OperatorPrincipal, now: datetime | None = None
 ) -> None:
-    """Consume the Operator session only after its contribution was flushed."""
+    """End the Operator session: after its contribution was flushed, or at sign-out."""
     principal.session.revoked_at = now or datetime.now(timezone.utc)
     session.flush()
-
-
-def refresh_operator_session_after_failed_contribution(
-    session: Session, *, session_id: UUID, now: datetime | None = None
-) -> bool:
-    """Persist activity after rolling back a failed contribution transaction."""
-    current_time = now or datetime.now(timezone.utc)
-    record = session.scalar(
-        select(OperatorSession)
-        .where(OperatorSession.id == session_id, OperatorSession.revoked_at.is_(None))
-        .with_for_update()
-    )
-    if record is None:
-        return False
-    if (
-        record.operator.status != "ACTIVE"
-        or record.terminal.status != "ACTIVE"
-        or record.terminal.revoked_at is not None
-        or record.factory.status != "ACTIVE"
-    ):
-        return False
-    record.last_seen_at = current_time
-    record.expires_at = current_time + timedelta(
-        seconds=record.factory.operator_session_idle_seconds
-    )
-    session.flush()
-    return True

@@ -262,9 +262,9 @@ def set_operator_session_idle_timeout(
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, int)
-        or not 1 <= timeout_seconds <= 2_147_483_647
+        or not 1 <= timeout_seconds <= 3600
     ):
-        raise ValueError("Operator session idle timeout must fit a positive PostgreSQL INTEGER")
+        raise ValueError("Operator session idle timeout must be between 1 and 3600 seconds")
     require_resource_permission(
         session,
         actor_user_id=actor_user_id,

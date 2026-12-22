@@ -2,11 +2,63 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import and_, exists, select
 from sqlalchemy.orm import Session
 
-from app.models.identity import Membership
+from app.models.identity import Membership, Permission, Role, RolePermission, User
 from app.models.notifications import Notification
+
+
+def notify_permission_holders(
+    session: Session,
+    *,
+    factory_id: UUID,
+    permission_code: str,
+    type: str,
+    title: str,
+    message: str,
+    now: datetime,
+) -> int:
+    """Notify every active member who holds a permission (the Owner holds all of them).
+
+    One notification per person even when several roles or memberships qualify. Never put
+    codes, PINs or credentials in ``message``.
+    """
+    holds_permission = exists().where(
+        RolePermission.role_id == Membership.role_id,
+        Permission.id == RolePermission.permission_id,
+        Permission.code == permission_code,
+    )
+    recipients = set(
+        session.scalars(
+            select(Membership.user_id)
+            .join(User, User.id == Membership.user_id)
+            .join(
+                Role,
+                and_(Role.id == Membership.role_id, Role.factory_id == Membership.factory_id),
+            )
+            .where(
+                Membership.factory_id == factory_id,
+                Membership.status == "ACTIVE",
+                User.status == "ACTIVE",
+                (Role.system_key == "OWNER") | holds_permission,
+            )
+        ).all()
+    )
+    session.add_all(
+        Notification(
+            factory_id=factory_id,
+            recipient_user_id=user_id,
+            type=type,
+            title=title,
+            message=message,
+            created_at=now,
+        )
+        for user_id in sorted(recipients, key=str)
+    )
+    return len(recipients)
 
 
 def _require_active_membership(

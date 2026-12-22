@@ -8,8 +8,9 @@ from app.api.dependencies import get_operator_principal
 from app.api.routes.operator_production import _keep_session_for_retry
 
 from app.services.operator_authentication import (
-    _record_failed_attempt,
     _DUMMY_PIN_HASH,
+    describe_duration,
+    lock_minutes,
     authenticate_operator,
     hash_operator_pin,
     issue_terminal_credential,
@@ -34,30 +35,14 @@ class OperatorAuthenticationTests(unittest.TestCase):
         self.assertEqual(len(digest), 64)
         self.assertNotEqual(token, digest)
 
-    def test_fifth_failed_pin_attempt_locks_for_thirty_minutes(self) -> None:
-        now = datetime(2026, 12, 15, tzinfo=timezone.utc)
-        row = SimpleNamespace(
-            recent_failed_at=[],
-            locked_until=None,
-            updated_at=now,
-        )
-        for _ in range(4):
-            self.assertFalse(_record_failed_attempt(row, now=now))
-        self.assertTrue(_record_failed_attempt(row, now=now))
-        self.assertEqual(len(row.recent_failed_at), 5)
-        self.assertEqual(row.locked_until, now + timedelta(minutes=30))
-        self.assertFalse(_record_failed_attempt(row, now=now + timedelta(minutes=1)))
-        self.assertEqual(len(row.recent_failed_at), 5)
-
-    def test_expired_two_minute_window_starts_a_new_count(self) -> None:
-        now = datetime(2026, 12, 15, tzinfo=timezone.utc)
-        row = SimpleNamespace(
-            recent_failed_at=[now - timedelta(minutes=3)] * 4,
-            locked_until=None,
-            updated_at=now - timedelta(minutes=3),
-        )
-        self.assertFalse(_record_failed_attempt(row, now=now))
-        self.assertEqual(row.recent_failed_at, [now])
+    def test_progressive_lock_scale_is_the_approved_one(self) -> None:
+        expected = {0: 0, 1: 2, 2: 5, 3: 10, 4: 20, 5: 40, 6: 80, 7: 160, 8: 320, 9: 640,
+                    10: 1280, 11: 1440, 12: 1440, 50: 1440, 10_000: 1440}
+        for failures, minutes in expected.items():
+            with self.subTest(failures=failures):
+                self.assertEqual(lock_minutes(failures), minutes)
+        self.assertEqual(describe_duration(1440), "24 hours")
+        self.assertEqual(describe_duration(40), "40 minutes")
 
     def test_locked_operator_code_still_runs_dummy_pin_verification(self) -> None:
         now = datetime(2026, 12, 15, tzinfo=timezone.utc)
@@ -67,6 +52,7 @@ class OperatorAuthenticationTests(unittest.TestCase):
         )
         terminal_credential = "t" * 43
         terminal = SimpleNamespace(
+            id=uuid4(),
             status="ACTIVE",
             revoked_at=None,
             credential_hash=digest_session_token(terminal_credential),
@@ -75,21 +61,27 @@ class OperatorAuthenticationTests(unittest.TestCase):
             locked_until=now + timedelta(minutes=1), operator_id=operator.id
         )
         database = Mock()
-        database.scalar.side_effect = ["ACTIVE", terminal, operator, throttle]
+        database.scalar.side_effect = ["ACTIVE", terminal]
 
-        with patch("app.services.operator_authentication.verify_operator_pin") as verify:
+        with patch("app.services.operator_authentication.verify_operator_pin") as verify, patch(
+            "app.services.operator_authentication._operator_for_code", return_value=operator
+        ), patch(
+            "app.services.operator_authentication.load_throttle", return_value=throttle
+        ), patch("app.services.operator_authentication._count_attempt_during_lock") as counted:
             result = authenticate_operator(
                 database,
                 factory_id=factory_id,
-                operator_code=operator.operator_code,
+                operator_code="0123",
                 pin="1234",
                 terminal_credential=terminal_credential,
                 now=now,
             )
 
         self.assertTrue(result.locked)
+        self.assertFalse(result.newly_locked)
         self.assertIsNone(result.operator)
         verify.assert_called_once_with("1234", _DUMMY_PIN_HASH)
+        counted.assert_called_once()
 
     def test_inactive_factory_gets_the_generic_answer_without_touching_attempts(self) -> None:
         database = Mock()
@@ -129,17 +121,13 @@ class OperatorAuthenticationTests(unittest.TestCase):
         )
         database.commit.assert_not_called()
 
-    def test_failed_contribution_rolls_back_then_refreshes_retry_session(self) -> None:
+    def test_failed_contribution_rolls_back_and_does_not_renew_the_session(self) -> None:
         principal = SimpleNamespace(session_id="session-id")
         database = Mock()
-        with patch(
-            "app.api.routes.operator_production.refresh_operator_session_after_failed_contribution"
-        ) as refresh:
-            _keep_session_for_retry(database, principal)
+        _keep_session_for_retry(database, principal)
 
         database.rollback.assert_called_once_with()
-        refresh.assert_called_once_with(database, session_id="session-id")
-        database.commit.assert_called_once_with()
+        database.commit.assert_not_called()
 
 
 if __name__ == "__main__":

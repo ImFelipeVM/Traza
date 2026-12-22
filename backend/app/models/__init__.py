@@ -23,7 +23,12 @@ from app.models.identity import (
 )
 from app.models.invitations import FactoryInvitation
 from app.models.notifications import Notification
-from app.models.operator_auth import OperatorAuthThrottle
+from app.models.operator_auth import (
+    OperatorActivation,
+    OperatorAuthEvent,
+    OperatorAuthThrottle,
+    OperatorCode,
+)
 from app.models.production import (
     Batch,
     BatchTemplate,
@@ -52,7 +57,10 @@ __all__ = [
     "FactoryInvitation",
     "Membership",
     "Notification",
+    "OperatorActivation",
+    "OperatorAuthEvent",
     "OperatorAuthThrottle",
+    "OperatorCode",
     "OperatorSession",
     "Operation",
     "OperationNote",

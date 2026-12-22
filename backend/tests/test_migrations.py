@@ -55,7 +55,8 @@ class MigrationStructureTests(unittest.TestCase):
 
         # factory_creation_requests comes later, from 0006, and factory_invitations from 0008.
         self.assertEqual(
-            set(initial.TABLE_NAMES) | {"factory_creation_requests", "factory_invitations"},
+            set(initial.TABLE_NAMES) | {"factory_creation_requests", "factory_invitations", "operator_codes",
+                                         "operator_activations", "operator_auth_events"},
             set(Base.metadata.tables),
         )
         self.assertEqual(
@@ -268,8 +269,13 @@ class LifecycleMigrationTests(unittest.TestCase):
             re.search(r"ON (\w+) FOR", sql).group(1)
             for sql in _factory_barrier_statements(Base.metadata) if sql.startswith("CREATE TRIGGER")
         }
-        # factory_invitations is created, with its barrier, by 0008.
-        self.assertEqual(in_migration | {"factory_invitations"}, in_metadata)
+        # factory_invitations is created, with its barrier, by 0008; the operator ledger,
+        # activation and event tables by 0009.
+        self.assertEqual(
+            in_migration
+            | {"factory_invitations", "operator_codes", "operator_activations", "operator_auth_events"},
+            in_metadata,
+        )
         self.assertEqual(in_migration, set(self.lifecycle.FACTORY_SCOPED_TABLES))
         self.assertTrue({"factories", "audit_logs", "users", "permissions"}.isdisjoint(in_migration))
 

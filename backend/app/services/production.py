@@ -2,7 +2,8 @@
 
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db.audit_context import set_audit_context
@@ -15,7 +16,15 @@ _CORRECTABLE_FIELDS = {"quantity", "operator_id", "terminal_id", "operation_vari
 MAX_CONTRIBUTION_QUANTITY = 1_000_000
 
 
-def register_contribution(
+_ID_REUSED = "Contribution identifier was already used for different data"
+
+
+def register_contribution(session: Session, **kwargs) -> Contribution:
+    """Register an active production row for authenticated Operator/Terminal IDs."""
+    return register_contribution_with_status(session, **kwargs)[0]
+
+
+def register_contribution_with_status(
     session: Session,
     *,
     factory_id: UUID,
@@ -24,9 +33,15 @@ def register_contribution(
     terminal_id: UUID,
     terminal_credential_hash: str,
     quantity: int,
+    session_factory_epoch: int,
     contribution_id: UUID | None = None,
-) -> Contribution:
-    """Register an active production row for authenticated Operator/Terminal IDs."""
+) -> tuple[Contribution, bool]:
+    """Register a production row; returns it and whether it was created now (False: a replay).
+
+    ``session_factory_epoch`` is the Factory epoch stamped on the Operator session making the
+    request. It is required on purpose: it is compared again once the Factory is locked, and a
+    caller that could leave it out would silently switch that guard off.
+    """
     if isinstance(quantity, bool) or not isinstance(quantity, int):
         raise ValueError("Contribution quantity must be an integer")
     if not 1 <= quantity <= MAX_CONTRIBUTION_QUANTITY:
@@ -34,22 +49,25 @@ def register_contribution(
 
     record_id = contribution_id or uuid4()
     if contribution_id is not None:
-        existing = session.scalar(
-            select(Contribution).where(
-                Contribution.id == contribution_id,
-                Contribution.factory_id == factory_id,
-            )
+        # Two requests with the same identifier take turns, so the second sees the first.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"contribution:{contribution_id}"},
         )
+        # The identifier is global: one that belongs to another Factory is refused exactly
+        # like one reused with other data, so nothing tells the two apart.
+        existing = session.scalar(select(Contribution).where(Contribution.id == contribution_id))
         if existing is not None:
             matches = (
-                existing.operation_variant_id == operation_variant_id
+                existing.factory_id == factory_id
+                and existing.operation_variant_id == operation_variant_id
                 and existing.operator_id == operator_id
                 and existing.terminal_id == terminal_id
                 and existing.quantity == quantity
             )
             if matches:
-                return existing
-            raise ValueError("Contribution identifier was already used for different data")
+                return existing, False
+            raise ValueError(_ID_REUSED)
 
     operation = session.scalar(
         select(Operation)
@@ -101,6 +119,11 @@ def register_contribution(
     )
     if factory is None or factory.status != "ACTIVE":
         raise PermissionError("Active Factory required")
+    # The session was validated before this lock: a deactivation and reactivation of the
+    # Factory may have happened while waiting for it. Compare again, now that the Factory
+    # is locked and its epoch cannot move until this transaction ends.
+    if factory.operator_session_epoch != session_factory_epoch:
+        raise PermissionError("Operator session predates a Factory deactivation")
 
     contribution = Contribution(
         id=record_id,
@@ -111,9 +134,29 @@ def register_contribution(
         quantity=quantity,
         status="ACTIVE",
     )
-    session.add(contribution)
-    session.flush()
-    return contribution
+    if contribution_id is None:
+        session.add(contribution)
+        session.flush()
+        return contribution, True
+    # A row with this identifier can still appear between the check and here (a write that
+    # bypassed the lock): never a 500, the row that won is read back.
+    inserted = session.execute(
+        pg_insert(Contribution).values(
+            id=record_id, factory_id=factory_id, operation_variant_id=operation_variant_id,
+            operator_id=operator_id, terminal_id=terminal_id, quantity=quantity, status="ACTIVE",
+        ).on_conflict_do_nothing(index_elements=[Contribution.id]).returning(Contribution.id)
+    ).first()
+    stored = session.scalar(
+        select(Contribution).where(Contribution.id == record_id)
+        .execution_options(populate_existing=True)
+    )
+    if inserted is None:
+        if (stored.factory_id, stored.operation_variant_id, stored.operator_id,
+                stored.terminal_id, stored.quantity) == (
+                factory_id, operation_variant_id, operator_id, terminal_id, quantity):
+            return stored, False
+        raise ValueError(_ID_REUSED)
+    return stored, True
 
 
 def correct_contribution(

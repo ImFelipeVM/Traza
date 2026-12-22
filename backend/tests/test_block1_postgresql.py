@@ -28,6 +28,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
+from tests import _code_keys  # noqa: F401  (random Operator code keys for this run)
+from tests._code_keys import operator_rows
+
 from app.db.audit_context import set_audit_context
 from app.models import (
     AuditLog,
@@ -110,6 +113,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
             load_revision("0005_accounts.py").upgrade()
             load_revision("0006_factory_creation.py").upgrade()
             load_revision("0007_hardening.py").upgrade()
+            load_revision("0009_operators_terminals.py").upgrade()
 
     def _roll_back(self) -> None:
         if self.transaction.is_active:
@@ -143,6 +147,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
             for ddl in revision.FUNCTION_DDL
             + load_revision("0003_rbac.py").FUNCTION_DDL
             + load_revision("0004_lifecycle.py").FUNCTION_DDL
+            + load_revision("0009_operators_terminals.py").FUNCTION_DDL
         }
         self.assertEqual(installed, len(names))
 
@@ -185,8 +190,9 @@ class Block1PostgreSQLTests(unittest.TestCase):
         add(*[RolePermission(role_id=ids["role"], permission_id=permission.id)
               for permission in session.scalars(
                   select(Permission).where(Permission.owner_exclusive.is_(False)))])
-        add(Operator(id=ids["operator"], factory_id=ids["factory"], operator_code="OP-1",
-                     name="O", pin_hash="x", status="ACTIVE"),
+        add(
+            *operator_rows(id=ids["operator"], factory_id=ids["factory"], operator_code="OP-1",
+                           name="O", pin_hash="x", status="ACTIVE"),
             Terminal(id=ids["terminal"], factory_id=ids["factory"], name="T", status="ACTIVE",
                      credential_hash="x"))
         add(Batch(id=ids["batch"], factory_id=ids["factory"], batch_code="B-1",
@@ -331,6 +337,7 @@ class Block1MembershipTimestampTests(unittest.TestCase):
                 load_revision("0005_accounts.py").upgrade()
                 load_revision("0006_factory_creation.py").upgrade()
                 load_revision("0007_hardening.py").upgrade()
+                load_revision("0009_operators_terminals.py").upgrade()
 
     @contextmanager
     def transaction(self):

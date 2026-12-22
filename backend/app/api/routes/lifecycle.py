@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,17 @@ router = APIRouter(prefix="/factories/{factory_id}", tags=["lifecycle"])
 
 class ReasonBody(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
+
+
+class ReasonBodyNoNul(ReasonBody):
+    """Reason of Operator and Terminal changes: a NUL byte is a 422, never a 500."""
+
+    @field_validator("reason")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Control bytes are not allowed")
+        return value
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -109,7 +120,7 @@ def _operator_status(factory_id, operator_id, payload, principal, db, active):
 def deactivate_operator(
     factory_id: UUID,
     operator_id: UUID,
-    payload: ReasonBody,
+    payload: ReasonBodyNoNul,
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -120,7 +131,7 @@ def deactivate_operator(
 def reactivate_operator(
     factory_id: UUID,
     operator_id: UUID,
-    payload: ReasonBody,
+    payload: ReasonBodyNoNul,
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -131,7 +142,7 @@ def reactivate_operator(
 def rotate_terminal_credential(
     factory_id: UUID,
     terminal_id: UUID,
-    payload: ReasonBody,
+    payload: ReasonBodyNoNul,
     response: Response,
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),

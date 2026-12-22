@@ -65,6 +65,9 @@ class ModelMetadataTests(unittest.TestCase):
                 "payments",
                 "notifications",
                 "operator_auth_throttles",
+                "operator_codes",
+                "operator_activations",
+                "operator_auth_events",
             },
         )
 

@@ -40,7 +40,7 @@ class FactoryCadenceUpdate(BaseModel):
 
 
 class OperatorSessionTimeoutUpdate(BaseModel):
-    idle_timeout_seconds: int = Field(ge=1, le=2_147_483_647, strict=True)
+    idle_timeout_seconds: int = Field(ge=1, le=3600, strict=True)
 
 
 def _authorize_settings(db: Session, principal: AuthenticatedPrincipal, factory_id: UUID) -> None:

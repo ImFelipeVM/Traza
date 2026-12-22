@@ -31,6 +31,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, close_all_sessions, sessionmaker
 
+from tests import _code_keys  # noqa: F401  (random Operator code keys for this run)
+from tests._code_keys import operator_rows
+
 from app.api.dependencies import get_operator_principal
 from app.api.routes import adjustments as adjustment_routes
 from app.api.routes import factory_settings as settings_routes
@@ -86,14 +89,14 @@ from app.services import rbac as rbac_service
 from app.services.authorization import require_factory_permission
 from app.services.cadence import factory_period_for_date, set_factory_cadences
 from app.services.operator_authentication import (
-    _fingerprint,
     authenticate_operator,
+    lock_minutes,
+    operator_fingerprint,
     expire_operator_session,
     hash_operator_pin,
     issue_terminal_credential,
     issue_operator_session,
     load_and_touch_operator_session,
-    refresh_operator_session_after_failed_contribution,
 )
 from app.services.production import correct_contribution, register_contribution, withdraw_contribution
 
@@ -270,7 +273,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         session.flush()
         session.add_all(
             [
-                Operator(
+                *operator_rows(
                     id=operator_id,
                     factory_id=factory_id,
                     operator_code="OP-1",
@@ -351,7 +354,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
             operator_id=ids["operator_id"],
             terminal_id=ids["terminal_id"],
             terminal_credential_hash=terminal_hash_of(ids),
-            quantity=1,
+            quantity=1, session_factory_epoch=0,
         )
 
         started = threading.Barrier(3)
@@ -446,7 +449,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 terminal_id=ids["terminal_id"],
                 terminal_credential_hash=terminal_hash_of(ids),
                 quantity=3,
-                contribution_id=uuid4(),
+                contribution_id=uuid4(), session_factory_epoch=0,
             )
             session.commit()
             self.assertEqual(contribution.status, "ACTIVE")
@@ -459,7 +462,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 terminal_id=ids["terminal_id"],
                 terminal_credential_hash=terminal_hash_of(ids),
                 quantity=3,
-                contribution_id=contribution.id,
+                contribution_id=contribution.id, session_factory_epoch=0,
             )
             self.assertEqual(retried.id, contribution.id)
             with self.assertRaisesRegex(ValueError, "already used for different data"):
@@ -471,7 +474,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     terminal_id=ids["terminal_id"],
                     terminal_credential_hash=terminal_hash_of(ids),
                     quantity=4,
-                    contribution_id=contribution.id,
+                    contribution_id=contribution.id, session_factory_epoch=0,
                 )
             operation = session.get(Operation, ids["operation_id"])
             operation.status = "CLOSED"
@@ -484,7 +487,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     operator_id=ids["operator_id"],
                     terminal_id=ids["terminal_id"],
                     terminal_credential_hash=terminal_hash_of(ids),
-                    quantity=1,
+                    quantity=1, session_factory_epoch=0,
                 )
 
     def test_factory_composite_integrity_rejects_cross_factory_contribution(self) -> None:
@@ -498,7 +501,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 User(id=user_b, email=f"{user_b}@example.test", display_name="Test", password_hash="hash", status="ACTIVE"),
                 Role(id=role_b, factory_id=factory_b, name="Other manager"),
                 Membership(user_id=user_b, factory_id=factory_b, role_id=role_b, status="ACTIVE"),
-                Operator(
+                *operator_rows(
                     id=operator_b,
                     factory_id=factory_b,
                     operator_code="OP-1",
@@ -544,25 +547,20 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         ids = self.seed_factory()
         owner_user_id = self.add_keyed_owner(ids)
         now = datetime.now(timezone.utc)
-        for attempt in range(5):
-            session = self.Session()
-            result = authenticate_operator(
-                session,
-                factory_id=ids["factory_id"],
-                operator_code="OP-1",
-                pin="9999",
-                terminal_credential=ids["terminal_credential"],
-                now=now + timedelta(seconds=attempt),
-            )
-            self.assertIsNone(result.operator)
-            self.assertEqual(result.newly_locked, attempt == 4)
-            session.commit()
-            session.close()
+        session = self.Session()
+        result = authenticate_operator(
+            session, factory_id=ids["factory_id"], operator_code="OP-1", pin="9999",
+            terminal_credential=ids["terminal_credential"], now=now,
+        )
+        self.assertIsNone(result.operator)
+        self.assertTrue(result.newly_locked)
+        session.commit()
+        session.close()
 
         session = self.Session()
         throttle = session.get(
             OperatorAuthThrottle,
-            (ids["factory_id"], _fingerprint(ids["factory_id"], "OP-1", ids["operator_id"])),
+            (ids["factory_id"], operator_fingerprint(ids["factory_id"], ids["operator_id"])),
         )
         notification = session.scalar(
             select(Notification).where(
@@ -571,22 +569,19 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 Notification.type == "OPERATOR_AUTH_LOCKOUT",
             )
         )
-        self.assertEqual(throttle.locked_until, now + timedelta(seconds=4, minutes=30))
-        self.assertEqual(len(throttle.recent_failed_at), 5)
+        self.assertEqual(throttle.locked_until, now + timedelta(minutes=lock_minutes(1)))
+        self.assertEqual(throttle.consecutive_failures, 1)
         self.assertIsNotNone(notification)
+        self.assertNotIn("OP-1", notification.message)
 
         result = authenticate_operator(
-            session,
-            factory_id=ids["factory_id"],
-            operator_code="OP-1",
-            pin="1234",
-            terminal_credential=ids["terminal_credential"],
-            now=now + timedelta(seconds=5),
+            session, factory_id=ids["factory_id"], operator_code="OP-1", pin="1234",
+            terminal_credential=ids["terminal_credential"], now=now + timedelta(seconds=5),
         )
         self.assertIsNone(result.operator)
         self.assertTrue(result.locked)
         self.assertFalse(result.newly_locked)
-        session.rollback()
+        session.commit()
         session.close()
 
     def test_statement_item_rejects_contribution_from_another_operator(self) -> None:
@@ -595,8 +590,8 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         statement_id = self.add_statement(ids)
         session = self.Session()
         other_operator_id = uuid4()
-        session.add(
-            Operator(
+        session.add_all(
+            operator_rows(
                 id=other_operator_id,
                 factory_id=ids["factory_id"],
                 operator_code="OP-2",
@@ -758,7 +753,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 operator_id=principal.operator_id,
                 terminal_id=principal.terminal_id,
                 terminal_credential_hash=principal.terminal_credential_hash,
-                quantity=1,
+                quantity=1, session_factory_epoch=0,
             )
             expire_operator_session(session, principal=principal)
             return "accepted"
@@ -787,7 +782,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         self.assertIsNotNone(stored.revoked_at)
         self.assertEqual(len(contribution_ids), 1)
 
-    def test_failed_contribution_keeps_session_and_refreshes_factory_idle_timeout(self) -> None:
+    def test_failed_contribution_keeps_the_session_without_renewing_it(self) -> None:
         ids = self.seed_factory()
         now = datetime.now(timezone.utc)
         setup = self.Session()
@@ -821,18 +816,12 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 operator_id=ids["operator_id"],
                 terminal_id=ids["terminal_id"],
                 terminal_credential_hash=terminal_hash_of(ids),
-                quantity=1,
+                quantity=1, session_factory_epoch=0,
             )
         retry.rollback()
-        self.assertTrue(
-            refresh_operator_session_after_failed_contribution(
-                retry, session_id=session_id, now=now + timedelta(minutes=1)
-            )
-        )
-        retry.commit()
-        refreshed = retry.get(OperatorSession, session_id)
-        self.assertEqual(refreshed.expires_at, now + timedelta(minutes=6))
-        self.assertGreater(refreshed.expires_at, original_expiry)
+        unchanged = retry.get(OperatorSession, session_id)
+        self.assertEqual(unchanged.expires_at, original_expiry)
+        self.assertIsNone(unchanged.revoked_at)
 
         principal = load_and_touch_operator_session(
             retry,
@@ -1213,7 +1202,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     user_id=other_user_id, factory_id=other_factory_id,
                     role_id=other_role_id, status="ACTIVE"
                 ),
-                Operator(
+                *operator_rows(
                     id=other_operator_id, factory_id=other_factory_id,
                     operator_code="OP-1", name="Independent Operator",
                     pin_hash="$argon2id$separate-factory-hash", status="ACTIVE"
@@ -1341,7 +1330,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     OperatorSession.factory_id == ids["factory_id"]
                 )
             )
-        self.assertGreater(expiry, authenticated_expiry)
+        self.assertEqual(expiry, authenticated_expiry)  # a rejection does not renew the idle clock
 
         with self.request_session() as db:
             principal = self.authenticate_request(db, ids, token)
@@ -2211,7 +2200,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
             session.flush()
             session.add_all(
                 [
-                    Operator(id=foreign["operator"], factory_id=other_factory, operator_code="OP-B",
+                    *operator_rows(id=foreign["operator"], factory_id=other_factory, operator_code="OP-B",
                              name="B", pin_hash=hash_operator_pin("4321"), status="ACTIVE"),
                     Terminal(id=foreign["terminal"], factory_id=other_factory, name="T-B",
                              status="ACTIVE", credential_hash=issue_terminal_credential()[1]),

@@ -20,6 +20,7 @@ EXPECTED_CONFLICT_CONSTRAINTS = frozenset({
     "uq_role_permissions_pair",
     "fk_memberships_role_factory",
     "uq_factory_invitations_pending",
+    "uq_terminals_factory_name",
 })
 
 
