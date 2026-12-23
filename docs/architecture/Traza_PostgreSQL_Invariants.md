@@ -28,6 +28,30 @@ Warn when the sum of COMPLETED payments exceeds net compensation (original total
 
 Contribution changes use transaction-local `traza.actor_user_id` and `traza.reason`, set through `app.db.audit_context.set_audit_context`. Required permissions are `contributions.correct`, `payments.manage`, and `compensation.adjust`. The audit log uses action `payment.status_changed` with status-only JSON objects, required actor, required reason, and timestamp for every payment transition; contribution corrections store full old/new row JSON.
 
+## Production orders, operations and templates
+
+Current implementation (migrations 0010 and 0011; neither has been applied to any real database). Permission for every administrative production action is `operations.manage`.
+
+| Invariant | Enforcement |
+|---|---|
+| Batch and Operation status are OPEN, CLOSED or CANCELLED with the transitions OPEN to CLOSED/CANCELLED and CLOSED to OPEN | `CHECK` constraints plus `BEFORE UPDATE` triggers; any other change is rejected with SQLSTATE 55000. The triggers write the AuditLog entry (`batch.closed/reopened/cancelled`, `operation.closed/reopened/cancelled`) with actor and reason from the transaction-local audit context, and require the actor to hold `operations.manage`. Closing an order with OPEN operations requires a note; the operations are never changed. |
+| Cancelling an order or operation needs no ACTIVE contribution; an operation is created only in an OPEN order and reopened only while its order is OPEN | Triggers (23514); services check first and lock the order, then every operation in id order, before counting contributions. |
+| Target of an OperationVariant does not exceed its BatchVariant quantity; a BatchVariant is never reduced below its largest target | Triggers on `operation_variants` and `batch_variants` (23514, constraint names `ck_operation_variants_target_within_variant` and `ck_batch_variants_quantity_covers_targets`). |
+| A Batch has at most 100 Operations and 5,000 OperationVariant rows | Statement-level `AFTER INSERT` triggers (`traza_operation_limit`, `traza_operation_variant_limit`). Each takes `pg_advisory_xact_lock(hashtextextended('traza.batch_limits.' || batch_id, 0))` for every affected Batch in id order and then counts; excess raises 23514, mapped to 409. Operations of every status count. Only inserts are checked, so a pre-existing Batch above the limits is not rejected retroactively. Services pre-check for a clear message; index `ix_operation_variants_batch` serves the count. |
+| Batch codes are unique per Factory and never reused by a failed creation | `batch_code_counters` row updated in the creating transaction (row lock) and `UNIQUE (factory_id, batch_code)`. |
+| `Batch.customer_name` is optional | The column is nullable since 0011; `CHECK (customer_name IS NULL OR btrim(customer_name) <> '')`. No customer is stored as NULL. |
+| Template names are unique per Factory ignoring case | Unique index on `(factory_id, lower(name))`; a duplicate is a 409 (23505). |
+| Template configuration is a versioned JSON object of bounded size | `CHECK`s: JSON object with a positive integer `schema_version`, at most 393,216 bytes as `jsonb::text`, non-blank name and reference, `revision >= 1`. The 256 KB limit of the order form (compact UTF-8, without name, reason or revision) is validated by the API before saving or creating an order (422); the database limit is the 384 KB backstop. |
+| A template used by an order cannot be deleted; `id` and `factory_id` never change | FK `Batch (template_id, factory_id)` with `ON DELETE RESTRICT` (a direct delete fails with 23001, mapped to 409) and an identity trigger on `batch_templates`. The service counts users first for a clear message. |
+| Template edits do not overwrite each other | `revision` and the client's `expected_revision`: edit and delete lock the template row, compare the revision and answer 409 with `current_revision` on a mismatch. Edits replace the whole template and increment the revision. |
+| A created order is independent of its template | The order is created from the submitted form, never from a server-side read of the template; it keeps only `template_id`. Creating an order takes the template `FOR KEY SHARE` (id only), so concurrent template edits do not wait and deletions do. |
+| Template and order history | AuditLog: `batch_template.created`, `batch_template.updated` and `batch_template.deleted` (old and new values, actor and reason for edits and deletions) and `batch.created` (with `template_id` and the number of operations). |
+| A contribution submission is idempotent | `UNIQUE (factory_id, client_request_id)`; the transaction also takes an advisory lock on the request id first. |
+
+### Lock order
+
+Every production flow takes locks in one order and never backwards: session or membership (`FOR NO KEY UPDATE`), template, code counter, production order, operation, BatchVariant, contribution, operator, terminal, OperationVariant. The Factory is taken only in share mode (it is the last lock of a registration), and several rows of one kind are locked in ascending id order. The order lock is shared except to close, reopen or cancel an order or change its variants. Template flows: create-from-template takes the template `FOR KEY SHARE`, then the counter and the new rows; edit takes it `FOR NO KEY UPDATE`; delete takes it `FOR UPDATE` and then counts the orders using it. The per-order advisory lock of the limits is taken at the end of the insert statement of an operation or operation variant, after the order lock, so it adds no backward step. Registration, withdrawal and correction flows are unchanged from the Block 8 order.
+
 ## Database role boundary
 
 Triggers protect the normal application path, not a database owner or superuser. The deployed application role must not own these tables, alter/drop triggers, or disable triggers. Direct privileged database access can still bypass the guards and remains an operational security risk.

@@ -31,6 +31,7 @@ from app.models.operator_auth import (
 )
 from app.models.production import (
     Batch,
+    BatchCodeCounter,
     BatchTemplate,
     BatchVariant,
     Contribution,
@@ -45,6 +46,7 @@ __all__ = [
     "AuditLog",
     "AuthSession",
     "Batch",
+    "BatchCodeCounter",
     "BatchTemplate",
     "BatchVariant",
     "CompensationAdjustment",

@@ -7,7 +7,7 @@ against a deployed schema.
 
 from sqlalchemy import DDL, MetaData, event
 
-from app.db import operator_guards
+from app.db import operator_guards, production_guards
 
 
 # Name the capacity trigger reports, so the API can tell it from other rejections.
@@ -211,10 +211,14 @@ _FUNCTIONS = (
     CREATE OR REPLACE FUNCTION traza_check_contribution_operation_open()
     RETURNS trigger LANGUAGE plpgsql AS $$
     DECLARE
+        target_operation uuid;
+        target_batch uuid;
+        batch_status text;
         operation_status text;
     BEGIN
         -- Availability applies to new ACTIVE contributions. Once accepted,
         -- corrections and withdrawals remain possible after an operation closes.
+        -- This early exit must stay: those flows never take an operation or a batch.
         IF TG_OP = 'UPDATE' AND NEW.operation_variant_id = OLD.operation_variant_id
            AND (NEW.status = 'WITHDRAWN' OR OLD.status = 'ACTIVE') THEN
             RETURN NEW;
@@ -222,15 +226,20 @@ _FUNCTIONS = (
         IF NEW.status <> 'ACTIVE' THEN
             RETURN NEW;
         END IF;
-        SELECT o.status INTO operation_status
+        SELECT o.id, o.batch_id INTO target_operation, target_batch
           FROM operation_variants ov
           JOIN operations o ON o.id = ov.operation_id
          WHERE ov.id = NEW.operation_variant_id
-           AND ov.factory_id = NEW.factory_id
-         FOR SHARE OF o;
+           AND ov.factory_id = NEW.factory_id;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'operation variant does not exist in this Factory' USING ERRCODE = '23503';
         END IF;
+        -- Shared locks, batch before operation: the service already holds both.
+        SELECT status INTO batch_status FROM batches WHERE id = target_batch FOR SHARE;
+        IF batch_status <> 'OPEN' THEN
+            RAISE EXCEPTION 'contributions are accepted only for OPEN production orders' USING ERRCODE = '23514';
+        END IF;
+        SELECT status INTO operation_status FROM operations WHERE id = target_operation FOR SHARE;
         IF operation_status <> 'OPEN' THEN
             RAISE EXCEPTION 'contributions are accepted only for OPEN operations' USING ERRCODE = '23514';
         END IF;
@@ -418,8 +427,18 @@ _FUNCTIONS = (
         IF to_jsonb(OLD) IS NOT DISTINCT FROM to_jsonb(NEW) THEN
             RETURN NEW;
         END IF;
-        IF OLD.id IS DISTINCT FROM NEW.id OR OLD.factory_id IS DISTINCT FROM NEW.factory_id THEN
+        IF OLD.id IS DISTINCT FROM NEW.id OR OLD.factory_id IS DISTINCT FROM NEW.factory_id
+           OR OLD.client_request_id IS DISTINCT FROM NEW.client_request_id THEN
             RAISE EXCEPTION 'contribution identity and factory are immutable' USING ERRCODE = '55000';
+        END IF;
+        -- A contribution already in a compensation statement is not changed. Through the services the
+        -- contribution is taken FOR UPDATE first, which waits for a concurrent statement line (its foreign
+        -- key holds KEY SHARE on the contribution), and this check then sees the committed line. A direct
+        -- UPDATE only takes NO KEY UPDATE, which does not wait for an uncommitted line, so the statement
+        -- generator (Block 10) must lock the contributions before inserting its lines.
+        IF EXISTS (SELECT 1 FROM compensation_statement_items WHERE contribution_id = OLD.id) THEN
+            RAISE EXCEPTION 'a contribution already in a compensation statement cannot be changed here'
+                USING ERRCODE = '55000';
         END IF;
         actor_id := traza_context_actor(OLD.factory_id, 'contributions.correct', true);
         INSERT INTO audit_logs (
@@ -967,7 +986,7 @@ _FUNCTIONS = (
     """,
 )
 
-_FUNCTIONS = _FUNCTIONS + operator_guards.FUNCTIONS
+_FUNCTIONS = _FUNCTIONS + operator_guards.FUNCTIONS + production_guards.FUNCTIONS
 
 _TRIGGERS = (
     "DROP TRIGGER IF EXISTS traza_batch_variant_parent_lock ON batch_variants",
@@ -1043,7 +1062,7 @@ _TRIGGERS = (
     "CREATE TRIGGER traza_user_active_owner AFTER UPDATE OF status ON users FOR EACH ROW EXECUTE FUNCTION traza_require_active_owner_for_user()",
     "DROP TRIGGER IF EXISTS traza_membership_origin ON memberships",
     "CREATE TRIGGER traza_membership_origin BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION traza_guard_membership_origin()",
-) + operator_guards.TRIGGERS
+) + operator_guards.TRIGGERS + production_guards.TRIGGERS
 
 
 def _factory_barrier_statements(metadata: MetaData) -> list[str]:

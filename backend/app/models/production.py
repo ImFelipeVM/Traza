@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     LargeBinary,
     String,
     Text,
@@ -99,12 +100,32 @@ class Terminal(Base):
 
 
 class BatchTemplate(Base):
+    """A reusable form that preloads the creation of a production order.
+
+    ``name`` identifies the template and is never copied to an order; ``reference_code`` preloads
+    the order's reference; ``default_configuration`` holds the rest (versioned JSON, see
+    ``app.services.batch_templates``). A batch keeps only ``template_id`` as provenance: it never
+    reads the template again. ``revision`` rises with every edit and protects against two
+    administrators overwriting each other.
+    """
+
     __tablename__ = "batch_templates"
     __table_args__ = (
         UniqueConstraint("id", "factory_id", name="uq_batch_templates_id_factory"),
         ForeignKeyConstraint(
             ["factory_id"], ["factories.id"], name="fk_batch_templates_factory", ondelete="RESTRICT"
         ),
+        CheckConstraint("revision >= 1", name="ck_batch_templates_revision"),
+        CheckConstraint("btrim(name) <> ''", name="ck_batch_templates_name"),
+        CheckConstraint("btrim(reference_code) <> ''", name="ck_batch_templates_reference"),
+        CheckConstraint(
+            "jsonb_typeof(default_configuration) = 'object' "
+            "AND coalesce(jsonb_typeof(default_configuration -> 'schema_version') = 'number', false) "
+            "AND coalesce((default_configuration ->> 'schema_version') ~ '^[1-9][0-9]{0,8}$', false)",
+            name="ck_batch_templates_configuration",
+        ),
+        CheckConstraint("octet_length(default_configuration::text) <= 393216", name="ck_batch_templates_size"),
+        Index("uq_batch_templates_factory_name", "factory_id", text("lower(name)"), unique=True),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -112,6 +133,7 @@ class BatchTemplate(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     reference_code: Mapped[str] = mapped_column(String, nullable=False)
     default_configuration: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -120,6 +142,25 @@ class BatchTemplate(Base):
     batches: Mapped[list[Batch]] = relationship(
         back_populates="template", foreign_keys="Batch.template_id"
     )
+
+
+class BatchCodeCounter(Base):
+    """Last sequential batch number issued in a Factory (``LOT-000001`` and so on).
+
+    The service increments it in the same transaction that creates the batch, so a
+    failed creation gives its number back and two creations never share one.
+    """
+
+    __tablename__ = "batch_code_counters"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["factory_id"], ["factories.id"], name="fk_batch_code_counters_factory", ondelete="RESTRICT"
+        ),
+        CheckConstraint("last_value >= 0", name="ck_batch_code_counters_value"),
+    )
+
+    factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    last_value: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
 
 
 class Batch(Base):
@@ -143,6 +184,9 @@ class Batch(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("total_quantity > 0", name="ck_batches_total_quantity_positive"),
+        CheckConstraint("status IN ('OPEN', 'CLOSED', 'CANCELLED')", name="ck_batches_status"),
+        CheckConstraint("customer_name IS NULL OR btrim(customer_name) <> ''", name="ck_batches_customer_name"),
+        Index("ix_batches_factory_status_created", "factory_id", "status", "created_at", "id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -153,7 +197,7 @@ class Batch(Base):
     )
     reference_code: Mapped[str] = mapped_column(String, nullable=False)
     product_name: Mapped[str] = mapped_column(String, nullable=False)
-    customer_name: Mapped[str] = mapped_column(String, nullable=False)
+    customer_name: Mapped[str | None] = mapped_column(String, nullable=True)
     total_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     created_by: Mapped[UUID] = mapped_column(
@@ -227,6 +271,8 @@ class Operation(Base):
             name="fk_operations_batch_factory",
             ondelete="RESTRICT",
         ),
+        CheckConstraint("status IN ('OPEN', 'CLOSED', 'CANCELLED')", name="ck_operations_status"),
+        Index("ix_operations_batch_status", "batch_id", "status"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -293,6 +339,7 @@ class OperationVariant(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("target_quantity > 0", name="ck_operation_variants_target_positive"),
+        Index("ix_operation_variants_batch", "batch_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -354,7 +401,15 @@ class Contribution(Base):
             name="fk_contributions_terminal_factory",
             ondelete="RESTRICT",
         ),
-        Index("ix_contributions_variant_status", "operation_variant_id", "status"),
+        UniqueConstraint("factory_id", "client_request_id", name="uq_contributions_factory_request"),
+        Index(
+            "ix_contributions_variant_status", "operation_variant_id", "status",
+            postgresql_include=["quantity"],
+        ),
+        Index(
+            "ix_contributions_active_operator_time", "factory_id", "operator_id", "registered_at",
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
         CheckConstraint("quantity > 0", name="ck_contributions_quantity_positive"),
         CheckConstraint("quantity <= 1000000", name="ck_contributions_quantity_max"),
         CheckConstraint(
@@ -364,6 +419,11 @@ class Contribution(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     factory_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    # Chosen by the client for each submission; the idempotency key, unique per Factory.
+    # ``id`` is always the server's own identifier of the stored contribution.
+    client_request_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, default=uuid4
+    )
     operation_variant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     operator_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     terminal_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
@@ -415,6 +475,7 @@ class OperationNote(Base):
             name="fk_operation_notes_user_membership",
             ondelete="RESTRICT",
         ),
+        Index("ix_operation_notes_operation_created", "operation_id", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)

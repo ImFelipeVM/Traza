@@ -253,6 +253,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 "contributions.correct",
                 "compensation.adjust",
                 "factory.settings.manage",
+                "operations.manage",
             )
         }
         session.add_all(
@@ -296,7 +297,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     product_name="Test product",
                     customer_name="Test customer",
                     total_quantity=total,
-                    status="ACTIVE",
+                    status="OPEN",
                     created_by=user_id,
                 ),
                 BatchVariant(
@@ -449,7 +450,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 terminal_id=ids["terminal_id"],
                 terminal_credential_hash=terminal_hash_of(ids),
                 quantity=3,
-                contribution_id=uuid4(), session_factory_epoch=0,
+                client_request_id=uuid4(), session_factory_epoch=0,
             )
             session.commit()
             self.assertEqual(contribution.status, "ACTIVE")
@@ -462,7 +463,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 terminal_id=ids["terminal_id"],
                 terminal_credential_hash=terminal_hash_of(ids),
                 quantity=3,
-                contribution_id=contribution.id, session_factory_epoch=0,
+                client_request_id=contribution.id, session_factory_epoch=0,
             )
             self.assertEqual(retried.id, contribution.id)
             with self.assertRaisesRegex(ValueError, "already used for different data"):
@@ -474,9 +475,10 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                     terminal_id=ids["terminal_id"],
                     terminal_credential_hash=terminal_hash_of(ids),
                     quantity=4,
-                    contribution_id=contribution.id, session_factory_epoch=0,
+                    client_request_id=contribution.id, session_factory_epoch=0,
                 )
             operation = session.get(Operation, ids["operation_id"])
+            set_audit_context(session, actor_user_id=ids["user_id"], reason="Closed for the test")
             operation.status = "CLOSED"
             session.commit()
             with self.assertRaisesRegex(ValueError, "only for OPEN operations"):
@@ -654,7 +656,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 product_name="P",
                 customer_name="C",
                 total_quantity=10,
-                status="ACTIVE",
+                status="OPEN",
                 created_by=ids["user_id"],
             )
         )
@@ -670,7 +672,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
                 product_name="P",
                 customer_name="C",
                 total_quantity=10,
-                status="ACTIVE",
+                status="OPEN",
                 created_by=ids["user_id"],
             )
         )
@@ -796,6 +798,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         session_id = record.id
         original_expiry = record.expires_at
         operation = setup.get(Operation, ids["operation_id"])
+        set_audit_context(setup, actor_user_id=ids["user_id"], reason="Closed for the test")
         operation.status = "CLOSED"
         setup.commit()
         setup.close()
@@ -874,6 +877,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         contribution_id = self.add_contribution(ids, 4)
         session = self.Session()
         operation = session.get(Operation, ids["operation_id"])
+        set_audit_context(session, actor_user_id=ids["user_id"], reason="Closed for the test")
         operation.status = "CLOSED"
         session.commit()
 
@@ -897,7 +901,8 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         session.close()
 
     def test_variant_sum_remains_valid_under_concurrent_changes(self) -> None:
-        ids = self.seed_factory()
+        # The target is kept below the quantities the test sets: a variant may not drop below its targets (D5).
+        ids = self.seed_factory(total=10, target=3)
         other_variant_id = uuid4()
         with self.Session.begin() as session:
             session.get(BatchVariant, ids["variant_id"]).quantity = 5
@@ -1266,7 +1271,7 @@ class PostgreSQLIntegrityTests(unittest.TestCase):
         try:
             create_contribution(
                 operation_variant_id=ids["operation_variant_id"],
-                payload=ContributionCreate(quantity=quantity),
+                payload=ContributionCreate(quantity=quantity, client_request_id=uuid4()),
                 principal=principal,
                 db=db,
             )

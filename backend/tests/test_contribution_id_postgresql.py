@@ -1,4 +1,6 @@
-"""Block 8, findings M4 and M5: a repeated or simultaneous ``contribution_id`` never fails with 500."""
+"""Block 8, findings M4 and M5: a repeated or simultaneous request identifier never fails with 500.
+
+Block 9 renames the field to ``client_request_id`` (unique per Factory); ``id`` is the server's own."""
 
 from __future__ import annotations
 
@@ -37,7 +39,7 @@ class ContributionIdentifierTests(unittest.TestCase):
     def contribute(self, client, ids, headers, identifier, quantity=1):
         return client.post(
             f"/operation-variants/{ids['operation_variant_id']}/contributions", headers=headers,
-            json={"quantity": quantity, "contribution_id": str(identifier)},
+            json={"quantity": quantity, "client_request_id": str(identifier)},
         )
 
     def count(self) -> int:
@@ -68,19 +70,19 @@ class ContributionIdentifierTests(unittest.TestCase):
             self.contribute(client, ids, self.sign_in(client, ids), identifier)
             different = self.contribute(client, ids, self.sign_in(client, ids), identifier, 5)
             self.assertEqual(different.status_code, 409)
-        # A request from another Factory presents the same identifier: the answer is the very
-        # same refusal, not a duplicate-key failure, and nothing is written there.
+        # The identifier belongs to one Factory: another Factory presenting it learns nothing (the
+        # request is treated as new and, with no such variant there, ends as any unknown variant does).
         other_factory = uuid4()
         with self.Session() as session:
-            with self.assertRaisesRegex(ValueError, "already used for different data"):
+            with self.assertRaisesRegex(LookupError, "Available operation variant not found"):
                 register_contribution_with_status(
                     session, factory_id=other_factory,
                     operation_variant_id=ids["operation_variant_id"], operator_id=ids["operator_id"],
                     terminal_id=ids["terminal_id"], terminal_credential_hash="x", quantity=1,
-                    contribution_id=identifier, session_factory_epoch=0,
+                    client_request_id=identifier, session_factory_epoch=0,
                 )
             session.rollback()
-            self.assertEqual(different.json()["detail"], "Contribution identifier was already used for different data")
+            self.assertEqual(different.json()["detail"], "The request identifier was already used for different data")
             # The rejection left the session open for a retry.
             self.assertEqual(session.scalar(select(func.count()).select_from(OperatorSession)
                                             .where(OperatorSession.revoked_at.is_(None))), 1)
@@ -96,7 +98,7 @@ class ContributionIdentifierTests(unittest.TestCase):
                     operation_variant_id=ids["operation_variant_id"], operator_id=ids["operator_id"],
                     terminal_id=ids["terminal_id"],
                     terminal_credential_hash=harness.terminal_hash_of(ids), quantity=3,
-                    contribution_id=identifier, session_factory_epoch=0,
+                    client_request_id=identifier, session_factory_epoch=0,
                 )[1]
                 session.commit()
                 return created

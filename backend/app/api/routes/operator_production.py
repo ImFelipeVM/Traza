@@ -19,9 +19,24 @@ from app.services.operator_authentication import (
     expire_operator_session,
     open_operator_session,
 )
+from app.services import production_queries as queries
 from app.services.production import register_contribution_with_status
 
 router = APIRouter(tags=["operator-production"], route_class=RedactedValidationRoute)
+
+
+class AvailableVariantBody(BaseModel):
+    operation_variant_id: UUID
+    variant_name: str
+    remaining_quantity: int
+
+
+class AvailableOperationBody(BaseModel):
+    operation_id: UUID
+    operation_name: str
+    batch_code: str
+    product_name: str
+    variants: list[AvailableVariantBody]
 
 
 class OperatorLoginRequest(BaseModel):
@@ -47,7 +62,9 @@ class OperatorSessionResponse(BaseModel):
 
 class ContributionCreate(BaseModel):
     quantity: int = Field(ge=1, le=1_000_000, strict=True)
-    contribution_id: UUID | None = None
+    # Chosen by the client for each submission; repeating it with the same data returns the same
+    # contribution. The ``id`` in the answer is the server's own identifier of the stored contribution.
+    client_request_id: UUID
 
 
 def _keep_session_for_retry(db: Session, principal: OperatorPrincipal) -> None:
@@ -137,7 +154,7 @@ def create_contribution(
             terminal_id=principal.terminal_id,
             terminal_credential_hash=principal.terminal_credential_hash,
             quantity=payload.quantity,
-            contribution_id=payload.contribution_id,
+            client_request_id=payload.client_request_id,
             session_factory_epoch=principal.session.factory_epoch,
         )
         if created:
@@ -167,11 +184,33 @@ def create_contribution(
         ) from exc
     return {
         "id": str(contribution.id),
+        "client_request_id": str(contribution.client_request_id),
         "operation_variant_id": str(contribution.operation_variant_id),
         "quantity": contribution.quantity,
         "status": contribution.status,
         "registered_at": contribution.registered_at.isoformat(),
-        # A repeated request (same identifier, same data) answers like the first one but
+        # A repeated request (same client_request_id, same data) answers like the first one but
         # leaves the session alone: nothing new was registered.
         "session_expired": created,
     }
+
+
+@router.get("/operator/operations", response_model=list[AvailableOperationBody])
+def available_operations(
+    principal: OperatorPrincipal = Depends(get_operator_principal),
+    db: Session = Depends(get_db),
+):
+    """OPEN operations of OPEN production orders with what each variant still accepts.
+
+    Read only: it neither consumes the session nor renews its inactivity period.
+    """
+    rows = queries.available_operations(db, factory_id=principal.factory_id)
+    db.rollback()  # nothing was written: release the session row the dependency holds
+    return [
+        AvailableOperationBody(
+            operation_id=row.operation_id, operation_name=row.operation_name,
+            batch_code=row.batch_code, product_name=row.product_name,
+            variants=[AvailableVariantBody(**variant.__dict__) for variant in row.variants],
+        )
+        for row in rows
+    ]

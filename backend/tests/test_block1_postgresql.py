@@ -114,6 +114,8 @@ class Block1PostgreSQLTests(unittest.TestCase):
             load_revision("0006_factory_creation.py").upgrade()
             load_revision("0007_hardening.py").upgrade()
             load_revision("0009_operators_terminals.py").upgrade()
+            load_revision("0010_production.py").upgrade()
+            load_revision("0011_batch_templates.py").upgrade()
 
     def _roll_back(self) -> None:
         if self.transaction.is_active:
@@ -148,6 +150,8 @@ class Block1PostgreSQLTests(unittest.TestCase):
             + load_revision("0003_rbac.py").FUNCTION_DDL
             + load_revision("0004_lifecycle.py").FUNCTION_DDL
             + load_revision("0009_operators_terminals.py").FUNCTION_DDL
+            + load_revision("0010_production.py").FUNCTION_DDL
+            + load_revision("0011_batch_templates.py").FUNCTION_DDL
         }
         self.assertEqual(installed, len(names))
 
@@ -197,7 +201,7 @@ class Block1PostgreSQLTests(unittest.TestCase):
                      credential_hash="x"))
         add(Batch(id=ids["batch"], factory_id=ids["factory"], batch_code="B-1",
                   reference_code="R", product_name="P", customer_name="C", total_quantity=10,
-                  status="ACTIVE", created_by=ids["user"]))
+                  status="OPEN", created_by=ids["user"]))
         add(BatchVariant(id=ids["variant"], factory_id=ids["factory"], batch_id=ids["batch"],
                          name="V", attributes={}, quantity=10),
             Operation(id=ids["operation"], factory_id=ids["factory"], batch_id=ids["batch"],
@@ -338,6 +342,8 @@ class Block1MembershipTimestampTests(unittest.TestCase):
                 load_revision("0006_factory_creation.py").upgrade()
                 load_revision("0007_hardening.py").upgrade()
                 load_revision("0009_operators_terminals.py").upgrade()
+                load_revision("0010_production.py").upgrade()
+                load_revision("0011_batch_templates.py").upgrade()
 
     @contextmanager
     def transaction(self):

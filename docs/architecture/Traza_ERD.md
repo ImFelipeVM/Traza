@@ -97,21 +97,26 @@ erDiagram
     BatchTemplate {
         UUID id PK
         UUID factory_id FK "NOT NULL"
-        VARCHAR name "NOT NULL"
-        VARCHAR reference_code "NOT NULL"
-        JSONB default_configuration "NOT NULL"
+        VARCHAR name "NOT NULL; unique per Factory ignoring case"
+        VARCHAR reference_code "NOT NULL; not blank"
+        JSONB default_configuration "NOT NULL; JSON object with schema_version 1; max 384 KB as text"
+        INTEGER revision "NOT NULL; CHECK >= 1; optimistic concurrency"
         TIMESTAMPTZ created_at "NOT NULL"
+    }
+    BatchCodeCounter {
+        UUID factory_id PK, FK
+        BIGINT last_value "NOT NULL; CHECK >= 0"
     }
     Batch {
         UUID id PK
         UUID factory_id FK "NOT NULL"
-        VARCHAR batch_code "UQ; generated"
+        VARCHAR batch_code "UQ per Factory; generated as LOT-000001 from BatchCodeCounter"
         UUID template_id FK "NULL; provenance only"
         VARCHAR reference_code "NOT NULL; user input"
         VARCHAR product_name "NOT NULL; user input"
-        VARCHAR customer_name "NOT NULL; user input"
+        VARCHAR customer_name "NULL; optional; not blank when present"
         BIGINT total_quantity "NOT NULL; CHECK > 0"
-        VARCHAR status "NOT NULL"
+        VARCHAR status "NOT NULL; CHECK IN (OPEN, CLOSED, CANCELLED)"
         UUID created_by FK "NOT NULL"
         TIMESTAMPTZ created_at "NOT NULL; generated"
     }
@@ -129,7 +134,7 @@ erDiagram
         UUID batch_id FK "NOT NULL"
         VARCHAR name "NOT NULL"
         TEXT description "NULL"
-        VARCHAR status "NOT NULL"
+        VARCHAR status "NOT NULL; CHECK IN (OPEN, CLOSED, CANCELLED)"
         TIMESTAMPTZ created_at "NOT NULL"
     }
     OperationVariant {
@@ -144,6 +149,7 @@ erDiagram
     Contribution {
         UUID id PK
         UUID factory_id FK "NOT NULL; tenant key"
+        UUID client_request_id "NOT NULL; client idempotency key; UNIQUE per Factory"
         UUID operation_variant_id FK "NOT NULL"
         UUID operator_id FK "NOT NULL"
         UUID terminal_id FK "NOT NULL"
@@ -249,6 +255,7 @@ erDiagram
     Operator o|--o| OperatorAuthThrottle : may_have_throttle
     Factory ||--o{ Terminal : provides
     Factory ||--o{ BatchTemplate : defines
+    Factory ||--o| BatchCodeCounter : numbers_batches
     Factory ||--o{ Batch : owns
     BatchTemplate o|--o{ Batch : optional_source
     User ||--o{ Batch : creates
@@ -286,11 +293,16 @@ erDiagram
 - `UNIQUE OperationVariant(operation_id, batch_variant_id)`.
 - `UNIQUE CompensationStatementItem(contribution_id)`.
 - `UNIQUE CompensationStatement(factory_id, operator_id, period_start, period_end)`. The cadence determines half-open instants for configured periods; overlap rules for manually selected ranges remain open.
-- `UNIQUE Batch(factory_id, batch_code)`; the Factory scope was explicitly approved by the Product Owner. Code format and collision-retry behavior remain open.
+- `UNIQUE Batch(factory_id, batch_code)`; the Factory scope was explicitly approved by the Product Owner. The code is `LOT-` plus a six-digit number from `BatchCodeCounter`, incremented in the same transaction that creates the Batch (a failed creation gives its number back; two creations never share one).
+- `UNIQUE Contribution(factory_id, client_request_id)`: the client's idempotency key. The server's own `Contribution.id` is distinct.
+- `UNIQUE BatchTemplate(factory_id, lower(name))`; `BatchTemplate.revision >= 1`; `default_configuration` must be a JSON object with a positive integer `schema_version` (currently 1) and at most 393,216 bytes as text. `Batch.template_id` is a same-Factory FK with `ON DELETE RESTRICT`, so a used template cannot be deleted; `BatchTemplate.id` and `factory_id` are immutable.
 - Positive constraints apply to all production/statement-item quantities, compensation rates, statement-item amounts, and payment amounts. The original `CompensationStatement.total_amount` is independently constrained to `>= 0`. Separately, `total_amount + SUM(CompensationAdjustment.amount)` must remain `>= 0`; reject an adjustment that would make the adjusted net negative. Adjustment amounts remain signed; whether zero-valued adjustments are allowed remains unresolved.
 - `Contribution.status` is restricted to `ACTIVE` or `WITHDRAWN` only.
 - `SUM(BatchVariant.quantity) = Batch.total_quantity`, with at least one BatchVariant per Batch.
 - Only ACTIVE contributions consume capacity: `SUM(ACTIVE Contribution.quantity) <= OperationVariant.target_quantity`.
+- `OperationVariant.target_quantity <= BatchVariant.quantity`, and a BatchVariant cannot be reduced below the largest target set on it. A general operation covers every variant of the Batch; a specific one lists variants with their targets.
+- Batch and Operation status are `OPEN`, `CLOSED` or `CANCELLED`. Allowed changes: OPEN to CLOSED, OPEN to CANCELLED, CLOSED to OPEN; CANCELLED is final. Cancelling requires no ACTIVE contribution. An Operation is created OPEN, only in an OPEN Batch, and reopened only while its Batch is OPEN. Closing a Batch never changes its Operations.
+- Per Batch: at most 100 Operations and 5,000 OperationVariant rows, counting Operations of every status. Statement-level PostgreSQL triggers on insert enforce this under a per-Batch advisory lock; an excess is a 409.
 - A Production Cut is represented by CompensationStatement with actual, half-open `period_start`/`period_end` instants. Factory stores IANA `timezone_name` and independent JSONB `production_cut_cadence` / `payment_cadence` objects shaped as `{unit, interval, anchor_date}`; e.g. WEEK interval 1 or 2. Period boundaries are derived in the Factory time zone. Changing configuration never rewrites existing statement periods. No automatic scheduler is implied. Payroll is future low-priority scope and is not modeled.
 - Batch variant totals and active contribution capacity are guarded with PostgreSQL triggers and parent-row locks so concurrent writes serialize. Payments are administrative tracking records: no balance is reserved and payment totals never block a write. The service may return a warning when cumulative COMPLETED payments exceed original statement total plus signed adjustments; PENDING and CANCELLED are excluded.
 - Payment status is PENDING, COMPLETED, or CANCELLED; no status is terminal. Authorized actions may transition between states, including COMPLETED back to PENDING. Each transition requires responsible user, reason, timestamp, and AuditLog old/new status. `paid_at` is set only while COMPLETED. For warnings, compare SUM(COMPLETED Payment.amount) to original statement total plus signed adjustments; warn when the completed sum exceeds net compensation, but never block or reserve a balance. PENDING/CANCELLED are excluded; recompute after a COMPLETED payment leaves that state.

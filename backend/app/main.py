@@ -9,6 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes.accounts import router as accounts_router
 from app.api.routes.auth import router as auth_router
+from app.api.routes.batches import router as batches_router
+from app.api.routes.batch_templates import router as batch_templates_router
 from app.api.routes.factories import router as factories_router
 from app.api.routes.adjustments import router as adjustments_router
 from app.api.routes.factory_settings import router as factory_settings_router
@@ -62,6 +64,8 @@ app.include_router(operator_production_router)
 app.include_router(operator_activation_router)
 app.include_router(operators_router)
 app.include_router(terminals_router)
+app.include_router(batches_router)
+app.include_router(batch_templates_router)
 app.include_router(rbac_router)
 app.include_router(lifecycle_router)
 app.include_router(invitations_admin_router)

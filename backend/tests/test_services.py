@@ -62,11 +62,15 @@ class ServiceInputValidationTests(unittest.TestCase):
         self.session.scalar.assert_not_called()
 
     def test_contribution_registration_locks_and_rereads_identity_rows(self) -> None:
+        # The plain read of the variant's operation and production order, then the locked rows.
+        self.session.execute.return_value.first.return_value = (uuid4(), uuid4())
         self.session.scalar.side_effect = [
-            SimpleNamespace(status="OPEN"),
+            SimpleNamespace(status="OPEN"),  # production order, shared
+            SimpleNamespace(status="OPEN"),  # operation, exclusive
             SimpleNamespace(status="ACTIVE"),
             SimpleNamespace(status="ACTIVE", revoked_at=None, credential_hash="hash"),
             SimpleNamespace(status="ACTIVE", operator_session_epoch=0),
+            SimpleNamespace(id=uuid4(), client_request_id=uuid4(), quantity=1),
         ]
         register_contribution(
             self.session,
@@ -79,10 +83,13 @@ class ServiceInputValidationTests(unittest.TestCase):
         )
 
         statements = [call.args[0] for call in self.session.scalar.call_args_list]
-        for statement in statements[1:]:  # Operator, Terminal, Factory
+        batch, operation, *shared = statements[:5]
+        self.assertTrue(batch._for_update_arg.read)  # the production order first, shared
+        self.assertFalse(operation._for_update_arg.read)  # then the operation, exclusive
+        for statement in shared:  # Operator, Terminal, Factory
             self.assertTrue(statement._for_update_arg.read)
             self.assertTrue(statement.get_execution_options()["populate_existing"])
-        self.assertEqual(len(statements), 4)
+        self.assertEqual(len(statements), 6)  # the last one reads the stored row back
 
     def test_mark_notification_read_requires_active_factory_membership(self) -> None:
         self.session.scalar.return_value = None

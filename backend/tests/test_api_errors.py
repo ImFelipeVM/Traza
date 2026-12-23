@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from app.api.errors import database_http_error
 
@@ -43,6 +43,13 @@ class DatabaseHttpErrorTests(unittest.TestCase):
             with self.subTest(sqlstate=error.orig.sqlstate, constraint=error.orig.diag.constraint_name):
                 with self.assertRaises(IntegrityError):
                     self.translate(error)
+
+    def test_a_deadlock_or_serialization_failure_is_a_retryable_conflict_never_a_500(self) -> None:
+        for sqlstate in ("40P01", "40001"):
+            with self.subTest(sqlstate=sqlstate):
+                error = self.translate(database_error(OperationalError, sqlstate, "DeadLockReport"))
+                self.assertEqual(error.status_code, 409)
+                self.assertIn("try again", error.detail)
 
     def test_infrastructure_errors_are_not_disguised(self) -> None:
         # A missing table GRANT shares SQLSTATE 42501 with the trigger rejection.

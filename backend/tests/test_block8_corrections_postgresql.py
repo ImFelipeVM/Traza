@@ -71,7 +71,7 @@ class SessionEpochAndLoginRaceTests(unittest.TestCase):
             def request() -> None:
                 answers.append(client.post(
                     f"/operation-variants/{ids['operation_variant_id']}/contributions",
-                    headers=headers, json={"quantity": 1}).status_code)
+                    headers=headers, json={"quantity": 1, "client_request_id": str(uuid4())}).status_code)
 
             worker = threading.Thread(target=request)
             worker.start()

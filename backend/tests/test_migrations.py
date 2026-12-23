@@ -53,10 +53,12 @@ class MigrationStructureTests(unittest.TestCase):
         initial = load_revision("0001_initial_schema.py")
         source = (VERSIONS / "0001_initial_schema.py").read_text(encoding="utf-8")
 
-        # factory_creation_requests comes later, from 0006, and factory_invitations from 0008.
+        # factory_creation_requests comes later, from 0006, factory_invitations from 0008 and
+        # batch_code_counters from 0010.
         self.assertEqual(
             set(initial.TABLE_NAMES) | {"factory_creation_requests", "factory_invitations", "operator_codes",
-                                         "operator_activations", "operator_auth_events"},
+                                         "operator_activations", "operator_auth_events",
+                                         "batch_code_counters"},
             set(Base.metadata.tables),
         )
         self.assertEqual(
@@ -270,10 +272,11 @@ class LifecycleMigrationTests(unittest.TestCase):
             for sql in _factory_barrier_statements(Base.metadata) if sql.startswith("CREATE TRIGGER")
         }
         # factory_invitations is created, with its barrier, by 0008; the operator ledger,
-        # activation and event tables by 0009.
+        # activation and event tables by 0009; the batch code counter by 0010.
         self.assertEqual(
             in_migration
-            | {"factory_invitations", "operator_codes", "operator_activations", "operator_auth_events"},
+            | {"factory_invitations", "operator_codes", "operator_activations", "operator_auth_events",
+               "batch_code_counters"},
             in_metadata,
         )
         self.assertEqual(in_migration, set(self.lifecycle.FACTORY_SCOPED_TABLES))

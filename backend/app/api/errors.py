@@ -21,12 +21,26 @@ EXPECTED_CONFLICT_CONSTRAINTS = frozenset({
     "fk_memberships_role_factory",
     "uq_factory_invitations_pending",
     "uq_terminals_factory_name",
+    "uq_operation_variants_operation_variant",
+    # Production templates: two creations of one name, or a deletion that loses a race with a batch
+    # created from the template (the services check first; these are the last safety net).
+    "uq_batch_templates_factory_name",
+    "fk_batches_template_factory",
+    "batches_template_id_fkey",
 })
+
+
+# PostgreSQL gave up one of two transactions that were waiting for each other, or could
+# not serialize them. Nothing was written and trying again is safe.
+_RETRY_SQLSTATES = {"40P01", "40001"}
+RETRY_DETAIL = "The request collided with another change; try again"
 
 
 def database_http_error(exc: DBAPIError, *, forbidden: str, conflict: str) -> HTTPException:
     """Return the HTTP error for an expected rejection; re-raise anything else."""
     diag = getattr(exc.orig, "diag", None)
+    if getattr(exc.orig, "sqlstate", None) in _RETRY_SQLSTATES:
+        return HTTPException(status_code=409, detail=RETRY_DETAIL)
     raised = getattr(diag, "source_function", None) == _RAISED_BY_TRIGGER
     sqlstate = getattr(exc.orig, "sqlstate", None)
     if raised and sqlstate == "42501":

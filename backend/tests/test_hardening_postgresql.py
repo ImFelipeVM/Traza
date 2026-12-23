@@ -132,12 +132,12 @@ class HardeningPostgreSQLTests(unittest.TestCase):
         url = f"/operation-variants/{ids['operation_variant_id']}/contributions"
         with self.http_client() as client:
             headers = self.operator_headers(client, ids)
-            full = client.post(url, json={"quantity": 11}, headers=headers)
+            full = client.post(url, json={"quantity": 11, "client_request_id": str(uuid4())}, headers=headers)
             self.assertEqual((full.status_code, full.json()["detail"]),
                              (409, "Contribution conflicts with production capacity"))
 
             self.sql("ALTER TABLE contributions ADD CONSTRAINT test_no_7 CHECK (quantity <> 7)")
-            self.assertEqual(client.post(url, json={"quantity": 7}, headers=headers).status_code, 500)
+            self.assertEqual(client.post(url, json={"quantity": 7, "client_request_id": str(uuid4())}, headers=headers).status_code, 500)
 
             self.sql(
                 "CREATE FUNCTION test_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
@@ -146,13 +146,13 @@ class HardeningPostgreSQLTests(unittest.TestCase):
             )
             self.sql("CREATE TRIGGER test_reject BEFORE INSERT ON contributions "
                      "FOR EACH ROW EXECUTE FUNCTION test_reject()")
-            other = client.post(url, json={"quantity": 5}, headers=headers)
+            other = client.post(url, json={"quantity": 5, "client_request_id": str(uuid4())}, headers=headers)
             self.assertEqual((other.status_code, other.json()["detail"]),
                              (409, "Contribution is not accepted in the current state"))
-            self.assertEqual(client.post(url, json={"quantity": 6}, headers=headers).status_code, 500)
+            self.assertEqual(client.post(url, json={"quantity": 6, "client_request_id": str(uuid4())}, headers=headers).status_code, 500)
 
             # Every failure above left the session usable.
-            accepted = client.post(url, json={"quantity": 4}, headers=headers)
+            accepted = client.post(url, json={"quantity": 4, "client_request_id": str(uuid4())}, headers=headers)
             self.assertEqual(accepted.status_code, 201, accepted.text)
 
     # A3: database constraints

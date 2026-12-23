@@ -51,6 +51,7 @@ class ModelMetadataTests(unittest.TestCase):
                 "operators",
                 "terminals",
                 "batch_templates",
+                "batch_code_counters",
                 "batches",
                 "batch_variants",
                 "operations",

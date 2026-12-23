@@ -17,7 +17,7 @@ This is the architecture and data-model reference. SQLAlchemy models, modular se
 
 - `Batch` is one actual garment-production lot for one reference and a consistent production process. It is conceptually equivalent to a ProductionOrder; do not create a separate `ProductionOrder`, `Customer`, or `Product` entity.
 - Batch stores `batch_code`, `reference_code`, `product_name`, `customer_name`, `total_quantity`, `status`, `created_by`, and `created_at` directly. The system generates its internal code and timestamp; users enter reference, product, and customer. Batch contains one or more BIGINT BatchVariants whose quantities sum to `total_quantity`. `batch_code` is unique per Factory, as explicitly approved by the Product Owner.
-- `BatchTemplate` is an optional reusable configuration. Creation from a template copies data into independent Batch-owned production records; direct Batch creation is supported. Later template changes never mutate an existing Batch.
+- `BatchTemplate` is an optional reusable configuration. The client preloads it into the creation form and the Batch is created from the form the user submits, as independent Batch-owned production records; direct Batch creation is supported. Later template changes never mutate an existing Batch.
 - `Operation` belongs to Batch. `OperationVariant` connects Operation and BatchVariant, has its own positive target quantity, and is unique by `(operation_id, batch_variant_id)`. The target is not stored on Operation.
 - Operators are factory-specific production identities, not administrative Traza accounts. `Operator.pin_hash` contains only an Argon2id hash; terminal credentials remain separate.
 - All production quantities use BIGINT. RF-14's prior 10,000-unit technical limit is replaced by a provisional 1,000,000-unit business maximum per Contribution; no factory-wide cap is introduced.
@@ -65,8 +65,8 @@ The factory supplies the shared production device. Operators do not use administ
 
 ## 5. Production and contribution rules
 
-1. A Batch stores customer/product/reference attributes and its production history. It may be created from an optional BatchTemplate or independently. Deferred database checks require at least one variant and enforce the sum of variant quantities.
-2. Template configuration is copied at creation time. Templates are not live parents of historical production data.
+1. A Batch stores product/reference attributes, an optional customer and its production history. It may be created from an optional BatchTemplate or independently. Deferred database checks require at least one variant and enforce the sum of variant quantities.
+2. A template's configuration is preloaded by the client at creation time and the Batch is created from the submitted form; the server does not read the template to create it. Templates are not live parents of historical production data.
 3. A Batch contains one or more variants. Operation belongs to Batch; OperationVariant targets a variant and carries the positive capacity for that operation/variant pair.
 4. An active Operator registers a new Contribution to an OPEN OperationVariant using a same-Factory Terminal. No receiver verification is required. Existing contributions can still be corrected or withdrawn after the operation closes.
 5. Only `ACTIVE` Contributions consume capacity. Within a transaction, the sum of ACTIVE quantities must satisfy `SUM(quantity) <= OperationVariant.target_quantity`, including concurrent submissions. Withdrawn rows remain stored and are excluded from the sum.
